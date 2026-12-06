@@ -1,0 +1,59 @@
+"""Windows-safe filenames for converted and compressed ebooks."""
+
+import re
+import unicodedata
+from pathlib import PureWindowsPath
+
+FILENAME_LIMIT = 240
+INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def pinyin_title(stem):
+    from pypinyin import lazy_pinyin
+
+    stem = unicodedata.normalize("NFKC", stem)
+    parts = lazy_pinyin(stem, v_to_u=True)
+    if parts == [stem]:
+        return stem
+    title = " ".join(" ".join(parts).split())
+    title = re.sub(r"(?<=[(\[])\s+|\s+(?=[)\]])", "", title)
+    return title[:1].upper() + title[1:]
+
+
+def windows_length(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def folder_filename_limit(folder):
+    # The launcher also runs on PCs without Windows long paths enabled.
+    directory = str(folder.resolve()).rstrip("\\/")
+    return min(FILENAME_LIMIT, 259 - windows_length(directory) - 1)
+
+
+def book_filename(stem, suffix, *, label="", number=1, limit=FILENAME_LIMIT):
+    tail = f" ({label})" if label else ""
+    if number > 1:
+        tail += f" ({number})"
+    tail += suffix
+    budget = min(limit, FILENAME_LIMIT) - windows_length(tail)
+    if budget < 1:
+        raise ValueError("Choose a shorter output folder for this book.")
+    stem = INVALID.sub("-", stem).strip(" .") or "Book"
+
+    def fit(text):
+        return text.encode("utf-16-le")[: budget * 2].decode("utf-16-le", "ignore").rstrip(" .")
+
+    stem = fit(stem) or fit("Book")
+    if PureWindowsPath(stem + tail).is_reserved():
+        stem = fit("_" + stem)
+    return stem + tail
+
+
+def available_output(folder, stem, suffix, *, label=""):
+    limit = folder_filename_limit(folder)
+    number = 1
+    while True:
+        dest = folder / book_filename(stem, suffix, label=label, number=number, limit=limit)
+        if not dest.exists() and not dest.is_symlink():
+            return dest
+        number += 1

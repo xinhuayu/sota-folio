@@ -1,0 +1,25 @@
+Sōta Folio third-party notices
+
+Boko 0.6.0, modified. GPL-3.0-or-later. Source and original license are in
+Source/boko. Upstream is https://github.com/zacharydenton/boko
+
+KindleUnpack. GPL-3.0. Source is in _mobi and its license is in this folder.
+Copyright and attribution are retained in the source.
+
+Parts of the KF8 record encoding and PalmDOC codec are adapted from
+Convertext 0.4.0. See _kf8/LICENSE.
+
+STIX Two Math is distributed under the SIL Open Font License. The full font
+is in Source/fonts. Its notice is in this folder. The smaller Boko fallback
+font has its own STIX notice beside the subset.
+
+PyMuPDF and MuPDF are available under the AGPL or a commercial license.
+Review the applicable terms before redistributing a built app.
+https://pymupdf.io/licensing
+
+The other Python dependencies are listed in requirements.txt and carry their
+own license notices. A portable build also includes notices for its Python,
+Tcl/Tk, and native image dependencies.
+
+Sōta Folio's application code is licensed separately under
+AGPL-3.0-only. See the root LICENSE.

@@ -1,0 +1,64 @@
+name: Windows build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      seed_tag:
+        description: Existing release tag with the portable and corresponding-source ZIPs
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Set up the Windows Rust target
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable-x86_64-pc-windows-msvc
+      - name: Build and check the source checkout
+        if: github.event_name != 'workflow_dispatch' || inputs.seed_tag == ''
+        run: .\Build\Build-Windows.ps1 -Target Check -Python python.exe
+      - name: Download the previous release pair
+        if: github.event_name == 'workflow_dispatch' && inputs.seed_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_TAG: ${{ inputs.seed_tag }}
+        run: |
+          gh release download --repo "$env:GITHUB_REPOSITORY" --dir ".release-inputs" `
+            --pattern "sota-folio-windows-x64.zip" `
+            --pattern "sota-folio-source.zip" -- "$env:SEED_TAG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the portable and source ZIPs
+        if: github.event_name == 'workflow_dispatch' && inputs.seed_tag != ''
+        run: |
+          .\Build\Build-Windows.ps1 -Target Portable -Python python.exe `
+            -PortableZip ".release-inputs/sota-folio-windows-x64.zip" `
+            -SourceZip ".release-inputs/sota-folio-source.zip"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: github.event_name == 'workflow_dispatch' && inputs.seed_tag != ''
+        with:
+          name: sota-folio-windows-x64
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist/sota-folio-windows-x64.zip
+            dist/sota-folio-source.zip
+            dist/SHA256SUMS.txt

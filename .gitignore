@@ -1,0 +1,50 @@
+# Dependency and build artifacts
+/.venv/
+/runtime/
+/dist/
+/.release-inputs/
+/Source/archives/
+target/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.exe
+*.dll
+*.pyd
+*.pdb
+*.zip
+*.tar.gz
+
+# Private documents, conversions, device snapshots, and review results
+/work/
+/tmp/
+/output/
+/outputs/
+/backups/
+*.pdf
+*.epub
+*.azw
+*.azw3
+*.kfx
+*.mobi
+*.prc
+*.docx
+*.sdr/
+*.log
+Review.json
+Review.html
+source-pages/
+Conversion report*.json
+
+# Credentials and per-user settings
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+openai-key.bin
+settings.local.json
+.DS_Store
+Thumbs.db

@@ -1,7 +1,7 @@
 """Inspect and convert PDFs from the command line."""
 
-from .converter import main
+from .converter import run
 
 
 if __name__ == "__main__":
-    main()
+    run()

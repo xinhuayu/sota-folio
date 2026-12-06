@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pymupdf
@@ -51,6 +52,12 @@ def main():
         result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", module, "--help"],
                                 cwd=RUNTIME_DIR.parent, capture_output=True, text=True, check=True)
         assert expected in result.stdout
+    with TemporaryDirectory() as temporary:
+        malformed = Path(temporary) / "malformed.epub"
+        malformed.write_bytes(b"Invalid archive")
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "sota_folio.pdf", "validate", str(malformed)],
+                                cwd=RUNTIME_DIR.parent, capture_output=True, text=True)
+    assert result.returncode == 1 and result.stderr.startswith("Error:")
     print("Package layout checked: format imports, OCR worker, native helpers and module commands.")
 
 

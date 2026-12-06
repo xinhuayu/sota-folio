@@ -2121,7 +2121,7 @@ def main():
     print(rendered)
 
 
-if __name__ == "__main__":
+def run():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     try:
@@ -2129,4 +2129,8 @@ if __name__ == "__main__":
     except (ValueError, OSError, KeyError, zipfile.BadZipFile, ET.ParseError) as error:
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()
 

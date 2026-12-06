@@ -86,7 +86,7 @@ def main():
                 ui_font.configure(family="Segoe UI", size=11)
             panel.configure(padding=root.winfo_pixels("14p"))
             if logo is not None:
-                size = root.winfo_pixels("80p")
+                size = root.winfo_pixels("40p")
                 display_logo = logo.copy()
                 display_logo.thumbnail((size, size), Image.Resampling.LANCZOS)
                 logo_label.image = ImageTk.PhotoImage(display_logo, master=root)

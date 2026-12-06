@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="220">
+  <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
 # Sōta Folio

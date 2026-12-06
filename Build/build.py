@@ -17,6 +17,7 @@ APP_FILES = (
     "Build/build.py", "Build/KindleUsb.cs",
     "Build/Prepare-Windows.ps1", "Build/Build-Windows.ps1", "Build/make_release.py",
     "requirements.txt", "docs/DEVELOPMENT.md", "docs/AI_REVIEW.md", "docs/RELEASING.md",
+    "docs/images/sota-folio-in-use.png",
     ".gitattributes", ".gitignore", ".github/workflows/windows.yml",
 )
 APP_TREES = ("sota_folio", "Licenses", "Source/boko", "Source/fonts")

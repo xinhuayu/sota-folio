@@ -16,6 +16,10 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 The ZIP includes Python and the conversion tools. You can convert books offline after extraction. For scanned PDFs, install the Windows OCR language packs for the languages you plan to convert.
 
+## Sōta Folio in use
+
+[![Four Sōta Folio screenshots showing a completed KFX batch, optional AI review, PDF and OCR settings, and text and image settings](docs/images/sota-folio-in-use.png)](docs/images/sota-folio-in-use.png)
+
 ## What it does
 
 - **Recover text from scans.** Reuse a usable PDF text layer or recognize text with the Windows OCR language packs. Correct reading order, reconnect paragraphs and split words, and remove repeated page headings and folios. Keep illustrations, tables, and difficult scan regions where possible. Choose a physical PDF page range or an OCR start page.

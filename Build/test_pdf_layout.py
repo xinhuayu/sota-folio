@@ -8,7 +8,8 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from PIL import Image, ImageChops
 import pymupdf as fitz
-from pdf_to_epub import convert, page_artwork, page_lines, pdf_lines
+from sota_folio.pdf.converter import convert, page_artwork, page_lines
+from sota_folio.pdf.text import pdf_lines
 
 
 def chapter_figures(book):
@@ -165,7 +166,7 @@ def main():
       recognised[i+1]=rows
      d.save(src)
    output=root/('scan.epub' if scan else 'text.epub')
-   with patch('pdf_to_epub.local_ocr',return_value=recognised):convert(src,output,dict(configs,images='omit',ocr='auto' if scan else 'off'))
+   with patch('sota_folio.pdf.converter.local_ocr',return_value=recognised):convert(src,output,dict(configs,images='omit',ocr='auto' if scan else 'off'))
    with ZipFile(output) as z:
     trees=[ET.fromstring(z.read(n)) for n in z.namelist() if n.endswith('.xhtml') and '/s' in n]
     paras=[''.join(p.itertext()) for t in trees for p in t.findall('.//{*}p')]

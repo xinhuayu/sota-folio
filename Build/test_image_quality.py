@@ -1,7 +1,7 @@
 from PIL import Image, ImageDraw, ImageChops
 from io import BytesIO
-from azw3_high_quality import _candidate, _psnr, _edge_error
-from lossless_images import optimize_image
+from sota_folio.convert.azw3.high_quality import _candidate, _psnr, _edge_error
+from sota_folio.images import optimize_image
 
 
 def main():

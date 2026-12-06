@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 
-from ai_key_store import save_key, load_key, forget_key
+from sota_folio.review.key_store import save_key, load_key, forget_key
 
 
 def test_tls(cert, key):
@@ -75,7 +75,7 @@ def main():
             save_key(fake, target)
             assert fake.encode() not in target.read_bytes()
             assert load_key(target) == fake
-            code = "from ai_key_store import load_key; import sys; assert load_key(sys.argv[1]) == 'synthetic-not-an-api-credential-1234'"
+            code = "from sota_folio.review.key_store import load_key; import sys; assert load_key(sys.argv[1]) == 'synthetic-not-an-api-credential-1234'"
             subprocess.run([sys.executable, '-B', '-c', code, str(target)], check=True)
             target.write_bytes(b'invalid encrypted blob')
             assert load_key(target) is None

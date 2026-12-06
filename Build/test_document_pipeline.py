@@ -6,13 +6,13 @@ from io import BytesIO
 import re,base64,hashlib,json,xml.etree.ElementTree as ET
 from urllib.parse import unquote
 from PIL import Image,ImageDraw
-from book_pipeline import convert_book
-from book_cleanup import clean_epub
-from pdf_to_epub import validate_epub
+from sota_folio.convert.pipeline import convert_book
+from sota_folio.convert.epub.cleanup import clean_epub
+from sota_folio.convert.epub.structure import validate_epub
 from Build.test_mobi_conversion import read_text
-from book_documents import W
-from book_repair import parse_book_xml
-from book_kfx import inspect_kfx, make_kindle_thumbnail
+from sota_folio.convert.documents import W
+from sota_folio.convert.epub.repair import parse_book_xml
+from sota_folio.convert.kfx.writer import inspect_kfx, make_kindle_thumbnail
 
 
 def test_markdown_figure_and_quote(root):
@@ -422,7 +422,7 @@ def test_missing_resource_tolerance(root):
     assert not missing.exists()
 
 def test_kfx_image_optimization(root):
-    from kfx_image_compression import compress_kfx_images
+    from sota_folio.convert.kfx.images import compress_kfx_images
 
     original_art = root / 'large uncompressed image.png'
     Image.new('RGB', (240, 240), 'navy').save(original_art, compress_level=0)

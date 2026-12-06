@@ -1,0 +1,408 @@
+"""Prepare and verify Kindle reading positions and contents links."""
+
+from collections import Counter, defaultdict
+from pathlib import PurePosixPath
+import re
+import unicodedata
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+from sota_folio.convert.epub.repair import COVER_LABELS, MISSING_SECTION_ID, OPF, XHTML
+from sota_folio.convert.azw3.writer import read_navigation, read_xhtml, resource
+
+
+EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
+START_TYPES = {"bodymatter", "text", "start"}
+MEDIA = {"img", "image", "svg", "math", "table", "audio", "video", "object", "canvas", "iframe"}
+HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+FRONT = re.compile(
+    r"^(?:cover(?: page)?|title page|copyright(?: page)?|contents|table of contents|dedication"
+    r"|封面|扉[页頁]|版[权權]|目[录錄]|[献獻][词詞])(?:$|[\s:：])", re.I,
+)
+START = re.compile(
+    r"^(?:preface|foreword|prologue|introduction|chapter\s+(?:1|one|i)(?!\w)"
+    r"|第[一壹1]章|[绪緒导導]论|緒論|導論|序言|前言|引言|楔子|序章)(?:$|[\s:：.、—-]|(?<=[章论論言子]))",
+    re.I,
+)
+INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+
+
+def kind(node):
+    return node.tag.rsplit("}", 1)[-1]
+
+
+def fold(text):
+    return "".join(char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum())
+
+
+def label(node):
+    return " ".join("".join(node.itertext()).split())
+
+
+def hidden(node):
+    return (kind(node) in {"head", "script", "style", "template"}
+            or "hidden" in node.attrib
+            or re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", node.get("style", ""), re.I))
+
+
+def visible_nodes(body):
+    if body is None or hidden(body):
+        return
+    yield body
+    for child in body:
+        yield from visible_nodes(child)
+
+
+def visible_text(node):
+    if node is None or hidden(node):
+        return
+    yield node.text or ""
+    for child in node:
+        yield from visible_text(child)
+        yield child.tail or ""
+
+
+def kindle_math_variants(tree):
+    """Express explicit MathML alphabet styles as glyphs understood by KFX."""
+    variants = {
+        "italic": "ITALIC", "bold": "BOLD", "bold-italic": "BOLD ITALIC",
+        "script": "SCRIPT", "bold-script": "BOLD SCRIPT", "fraktur": "FRAKTUR",
+        "bold-fraktur": "BOLD FRAKTUR", "double-struck": "DOUBLE-STRUCK",
+        "sans-serif": "SANS-SERIF", "bold-sans-serif": "SANS-SERIF BOLD",
+        "sans-serif-italic": "SANS-SERIF ITALIC", "sans-serif-bold-italic": "SANS-SERIF BOLD ITALIC",
+        "monospace": "MONOSPACE",
+    }
+
+    def styled(character, variant):
+        name = unicodedata.name(character, "")
+        if re.fullmatch("[A-Za-z]", character):
+            slot = ("CAPITAL " if character.isupper() else "SMALL ") + character.upper()
+        elif name.startswith("DIGIT "):
+            slot = name
+        elif re.fullmatch(r"GREEK (?:CAPITAL|SMALL) LETTER [A-Z]+", name):
+            slot = name.removeprefix("GREEK ").replace(" LETTER", "")
+        else:
+            return character
+        for alias in (f"MATHEMATICAL {variant} {slot}", f"{variant} {slot}"):
+            try:
+                return unicodedata.lookup(alias)
+            except KeyError:
+                pass
+        if variant == "ITALIC" and character == "h":
+            return "\u210e"
+        return character
+
+    changed = False
+
+    def apply(node, inherited=None):
+        nonlocal changed
+        variant = node.get("mathvariant", inherited)
+        tag = kind(node)
+        if tag in {"mi", "mn", "mo"} and node.text and not len(node):
+            if variant in variants:
+                text = "".join(styled(character, variants[variant]) for character in node.text)
+                if text != node.text:
+                    node.text = text
+                    changed = True
+            elif variant == "normal" and tag == "mi":
+                node.tag = node.tag.removesuffix("mi") + "mtext"
+                changed = True
+        for child in node:
+            apply(child, variant)
+
+    for math in tree.findall(".//{http://www.w3.org/1998/Math/MathML}math"):
+        if math.get("alttext", "").casefold() == "mathml":
+            del math.attrib["alttext"]
+            changed = True
+        apply(math)
+    return changed
+
+
+def chapter_state(tree):
+    body = tree.find("{*}body")
+    nodes = list(visible_nodes(body))
+    text = " ".join(visible_text(body))
+    visible = text.translate(INVISIBLE).strip()
+    media = any(kind(node) in MEDIA for node in nodes)
+    placeholder = any(node.get("id") == MISSING_SECTION_ID for node in nodes)
+    anchors = {node.get("id") or node.get("name") for node in nodes} - {None, ""}
+    return visible, media, placeholder, anchors
+
+
+def book_parts(package_path, package):
+    manifest = {item.get("id"): item for item in package.findall("{*}manifest/{*}item")}
+    paths = {ident: resource(package_path, item.get("href", ""))[0] for ident, item in manifest.items()}
+    spine = package.find("{*}spine")
+    nav = next((paths[ident] for ident, item in manifest.items()
+                if "nav" in item.get("properties", "").split()), None)
+    return manifest, paths, spine, nav, paths.get(spine.get("toc"))
+
+
+def add_start_landmark(archive, package_path, package, nav, nav_tree, path, fragment, title, relative):
+    if nav_tree is None:
+        manifest = package.find("{*}manifest")
+        ident = "kindle-navigation"
+        directory = PurePosixPath(package_path).parent
+        reserved = {item.get("id") for item in manifest}
+        while ident in reserved or (directory / f"{ident}.xhtml").as_posix() in archive.NameToInfo:
+            ident += "-new"
+        nav = (directory / f"{ident}.xhtml").as_posix()
+        ET.SubElement(manifest, f"{{{OPF}}}item", {
+            "id": ident, "href": f"{ident}.xhtml", "properties": "nav",
+            "media-type": "application/xhtml+xml",
+        })
+        nav_tree = ET.Element(f"{{{XHTML}}}html")
+        head = ET.SubElement(nav_tree, f"{{{XHTML}}}head")
+        ET.SubElement(head, f"{{{XHTML}}}title").text = "Navigation"
+        ET.SubElement(nav_tree, f"{{{XHTML}}}body")
+    body = nav_tree.find("{*}body")
+    landmark = next((node for node in body.findall(".//{*}nav")
+                     if "landmarks" in node.get(EPUB_TYPE, "").split()), None)
+    if landmark is None:
+        landmark = ET.SubElement(body, f"{{{XHTML}}}nav", {EPUB_TYPE: "landmarks", "hidden": "hidden"})
+    for link in landmark.findall(".//{*}a"):
+        types = link.get(EPUB_TYPE, "").split()
+        if START_TYPES.intersection(types):
+            remaining = [value for value in types if value not in START_TYPES]
+            if remaining:
+                link.set(EPUB_TYPE, " ".join(remaining))
+            else:
+                link.attrib.pop(EPUB_TYPE, None)
+    items = landmark.find("{*}ol")
+    if items is None:
+        items = ET.SubElement(landmark, f"{{{XHTML}}}ol")
+    entry = ET.SubElement(items, f"{{{XHTML}}}li")
+    ET.SubElement(entry, f"{{{XHTML}}}a", {
+        EPUB_TYPE: "bodymatter", "href": relative(nav, path, fragment),
+    }).text = title or "Start reading"
+    return nav, nav_tree
+
+
+def prepare_navigation(archive, package_path, package, replacements, relative, cover_paths):
+    manifest, paths, spine, nav, ncx = book_parts(package_path, package)
+    docs = {}
+    references = set()
+    for ident, item in manifest.items():
+        path = paths[ident]
+        if item.get("media-type") in {"application/xhtml+xml", "text/html"} and path in archive.NameToInfo:
+            data = replacements[path] if path in replacements else archive.read(path)
+            tree = docs[path] = read_xhtml(data)
+            if kindle_math_variants(tree):
+                replacements[path] = ET.tostring(tree, encoding="utf-8", xml_declaration=True)
+            for link in tree.findall(".//{*}a[@href]"):
+                target, _ = resource(path, link.get("href"))
+                if target and target != path:
+                    references.add(target)
+    nav_tree = docs.get(nav)
+    indexes = []
+    if ncx and (ncx in replacements or ncx in archive.NameToInfo):
+        data = replacements[ncx] if ncx in replacements else archive.read(ncx)
+        index = ET.fromstring(data)
+        indexes = [(ncx, index)]
+    toc = []
+    if nav_tree is not None:
+        for node in nav_tree.findall(".//{*}nav"):
+            if "toc" in node.get(EPUB_TYPE, "").split():
+                toc.extend((nav, link, "href", label(link)) for link in node.findall(".//{*}a[@href]"))
+    for filename, index in indexes:
+        for point in index.findall(".//{*}navPoint"):
+            content = point.find("{*}content[@src]")
+            if content is not None:
+                toc.append((filename, content, "src", point.findtext("{*}navLabel/{*}text") or ""))
+    spine_paths = [paths.get(ref.get("idref")) for ref in spine]
+    states = {path: chapter_state(docs[path]) for path in spine_paths if path in docs}
+    readable = {path for path, (text, media, placeholder, _) in states.items() if (text or media) and not placeholder}
+    headings = defaultdict(set)
+    titles = defaultdict(list)
+    for path in readable:
+        for heading in visible_nodes(docs[path].find("{*}body")):
+            tag = kind(heading)
+            if tag not in HEADINGS and tag != "p":
+                continue
+            title = label(heading)
+            if title and (tag in HEADINGS or len(title) <= 100 and START.match(title)):
+                headings[fold(title)].add((path, heading.get("id", "")))
+                titles[path].append((title, heading.get("id", "")))
+    repairs = 0
+    updated = set()
+    for filename, node, attr, title in toc:
+        target, fragment = resource(filename, node.get(attr))
+        if target is None:
+            continue
+        references.add(target)
+        if target in states and states[target][2]:
+            continue
+        if target in readable and (not fragment or fragment in states[target][3]):
+            continue
+        candidates = headings.get(fold(title), set())
+        if title.strip().casefold() in COVER_LABELS:
+            cover_candidates = cover_paths & readable
+            if len(cover_candidates) == 1:
+                candidates = {(next(iter(cover_candidates)), "")}
+        local = {candidate for candidate in candidates if candidate[0] == target}
+        if len(local or candidates) == 1:
+            path, anchor = next(iter(local or candidates))
+            node.set(attr, relative(filename, path, anchor))
+            references.add(path)
+            repairs += 1
+            updated.add(filename)
+    guide = package.find("{*}guide")
+    if guide is not None:
+        references.update(resource(package_path, node.get("href", ""))[0] for node in guide)
+    # CSS can supply artwork or text even when an XHTML body has no visible nodes.
+    generated_content = re.compile(rb"background(?:-image)?\s*:[^;{}]*url\s*\(|\bcontent\s*:\s*(?:url\s*\(|[\x22\x27][^\x22\x27]+)", re.I)
+    styled_content = any(generated_content.search(archive.read(name))
+                         for name in archive.namelist() if name.lower().endswith(".css"))
+    empty = set()
+    for path, (text, media, placeholder, anchors) in states.items():
+        body = docs[path].find("{*}body")
+        if (path != nav and path not in references and not (text or media or placeholder or anchors)
+                and body is not None and not styled_content
+                and not any(generated_content.search((style.text or "").encode("utf-8"))
+                            for style in docs[path].findall("{*}head/{*}style"))
+                and all(
+                    kind(node) in {"body", "div", "p", "span", "br", "a", "section"}
+                    and set(node.attrib) <= {"class"} and not (node.text or "").translate(INVISIBLE).strip()
+                    for node in body.iter()
+                )):
+            empty.add(path)
+    if readable:
+        for ref in list(spine):
+            if paths.get(ref.get("idref")) in empty:
+                spine.remove(ref)
+    else:
+        empty.clear()
+
+    starts = []
+    front = cover_paths | {
+        path for path in spine_paths if path and
+        FRONT.match(PurePosixPath(path).stem.replace("_", " ").replace("-", " "))
+    }
+    for filename, node, attr, title in toc:
+        target, fragment = resource(filename, node.get(attr))
+        if FRONT.match(title.strip()):
+            front.add(target)
+        if START.match(title.strip()):
+            starts.append((target, fragment, title.strip()))
+    for path, headings_in_chapter in titles.items():
+        if headings_in_chapter and FRONT.match(headings_in_chapter[0][0]):
+            front.add(path)
+        starts.extend((path, anchor, title) for title, anchor in headings_in_chapter if START.match(title))
+    current = []
+    if nav_tree is not None:
+        for section in nav_tree.findall(".//{*}nav"):
+            if "landmarks" not in section.get(EPUB_TYPE, "").split():
+                continue
+            for link in section.findall(".//{*}a[@href]"):
+                types = link.get(EPUB_TYPE, "").split()
+                path, anchor = resource(nav, link.get("href"))
+                if "cover" in types:
+                    front.add(path)
+                if START_TYPES.intersection(types):
+                    current.append((path, anchor, label(link)))
+    if guide is not None:
+        for node in guide:
+            path, _ = resource(package_path, node.get("href", ""))
+            if node.get("type", "").casefold() == "cover":
+                front.add(path)
+    chosen = next((entry for entry in current if entry[0] in readable and entry[0] not in front
+                   and (not entry[1] or entry[1] in states[entry[0]][3])), None)
+    if chosen is None:
+        ordered = list(dict.fromkeys(path for path in spine_paths if path in readable))
+        starts = [(path, anchor, title) for path, anchor, title in starts
+                  if path in readable and path not in front and (not anchor or anchor in states[path][3])]
+        if starts:
+            chosen = min(starts, key=lambda entry: ordered.index(entry[0]))
+        elif ordered:
+            path = next((path for path in ordered if path not in front and states[path][0]),
+                        next((path for path in ordered if path not in front), ordered[0]))
+            chosen = (path, "", titles[path][0][0] if titles[path] else "")
+    opening_changed = chosen is not None and (not current or current[0][:2] != chosen[:2])
+    if opening_changed:
+        nav, nav_tree = add_start_landmark(archive, package_path, package, nav, nav_tree, *chosen, relative)
+        updated.add(nav)
+    for filename, tree in [(nav, nav_tree), *indexes]:
+        if filename in updated:
+            replacements[filename] = ET.tostring(tree, encoding="utf-8", xml_declaration=True)
+    math_layout = Counter(
+        node.get("display", "unspecified")
+        for path in dict.fromkeys(spine_paths) if path in readable
+        for node in visible_nodes(docs[path].find("{*}body"))
+        if kind(node) == "math"
+    )
+    report = {
+        "blank_spine_items_removed": len(empty),
+        "contents_links_retargeted": repairs,
+        "opening_label": (chosen[2] or "Start reading") if chosen else None,
+        "opening_changed": opening_changed,
+        "source_mathml_equations": math_layout.total(),
+        "source_mathml_inline": math_layout["inline"],
+        "source_mathml_display": math_layout["block"],
+    }
+    samples = [(path, fold(states[path][0])) for path in dict.fromkeys(spine_paths) if path in readable]
+    return report, samples
+
+
+def verify_navigation(roundtrip, details, source_samples, *,
+                      source_mathml_equations=0, source_mathml_inline=0, source_mathml_display=0):
+    with ZipFile(roundtrip) as archive:
+        package_path = ET.fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
+        package = ET.fromstring(archive.read(package_path))
+        _, paths, spine, nav, ncx = book_parts(package_path, package)
+        trees = {
+            path: read_xhtml(archive.read(path))
+            for path in dict.fromkeys(paths.get(ref.get("idref")) for ref in spine)
+            if path in archive.NameToInfo
+        }
+        documents = {path: chapter_state(tree) for path, tree in trees.items()}
+        anchors = defaultdict(list)
+        for path, (_, _, _, ids) in documents.items():
+            for anchor in ids:
+                anchors[anchor].append(path)
+        start = next((entry for entry in details.get("landmarks", []) if entry["landmark_type"] == "StartReading"), None)
+        problems = []
+        if source_mathml_equations:
+            rendered = Counter(
+                node.get("display", "inline")
+                for tree in trees.values()
+                for node in visible_nodes(tree.find("{*}body"))
+                if kind(node) == "math"
+            )
+            if rendered.total() != source_mathml_equations:
+                problems.append(
+                    f"The KFX read-back kept {rendered.total()} of {source_mathml_equations} "
+                    "MathML equations. Check the equations before copying this book."
+                )
+            elif rendered["inline"] < source_mathml_inline or rendered["block"] < source_mathml_display:
+                problems.append(
+                    "The KFX changed the inline or display layout of explicitly marked MathML equations."
+                )
+        if start:
+            href = start.get("href", "")
+            # Native KFX landmarks are exported as numeric EPUB fragment IDs.
+            matches = anchors.get(href.removeprefix("#"), []) if href.startswith("#") else []
+            if len(matches) != 1 or not any(documents[matches[0]][:2]) or documents[matches[0]][2]:
+                problems.append("The Kindle opening location does not resolve to readable content.")
+        else:
+            problems.append("The KFX writer did not emit a start-reading location.")
+        bad = []
+        for (path, fragment), title in read_navigation(archive, nav, ncx).items():
+            if path is None:
+                continue
+            state = documents.get(path)
+            # Existing missing-section notices are reported by the shared cleanup.
+            if state is None or not any(state[:2]) or fragment and fragment not in state[3]:
+                bad.append(title or path)
+        if bad:
+            problems.append("Contents links have empty or unresolved targets: " + ", ".join(bad[:4]))
+        text = "".join(fold(state[0]) for state in documents.values())
+        unverified = []
+        for path, source in source_samples:
+            if len(source) < 120:
+                continue
+            probes = [source[offset:offset + 32] for offset in (0, len(source) // 2, len(source) - 32)]
+            if sum(probe in text for probe in probes) < 2:
+                unverified.append(PurePosixPath(path).name)
+        if unverified:
+            problems.append("Some source sections could not be matched after KFX conversion: " + ", ".join(unverified[:4]))
+    return problems

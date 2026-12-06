@@ -70,7 +70,7 @@ try {
         if ($Target -eq 'Check') {
             Invoke-Checked $venvPython @('-B', '-X', 'utf8', 'Build/build.py', 'check') 'Windows build checks'
         } else {
-            Invoke-Checked $venvPython @('-B', '-X', 'utf8', 'pdf_to_epub_app.pyw') 'Sota Folio'
+            Invoke-Checked $venvPython @('-B', '-X', 'utf8', '-m', 'sota_folio') 'Sota Folio'
         }
     }
 } finally {

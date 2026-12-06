@@ -1,0 +1,144 @@
+"""Clean EPUB is the shared intermediate for offline book import and export."""
+from pathlib import Path
+import tempfile,shutil,json
+
+def convert_book(source,destination,config=None,force=False):
+ from sota_folio.convert.checks import preflight,save_conversion_report
+ src,dest=Path(source).resolve(),Path(destination).resolve();cfg=dict(config or {})
+ if src.suffix.lower() not in {'.pdf','.epub','.mobi','.azw3','.azw','.prc','.docx','.txt','.md','.markdown','.html','.htm'}:raise ValueError('Unsupported source format. Choose PDF, EPUB, MOBI/KF8, DOCX, TXT, Markdown or HTML.')
+ if src==dest or dest.exists() and src.samefile(dest):raise ValueError('Keep the source book; choose a separate output filename.')
+ if dest.suffix.lower() not in {'.epub','.azw3','.kfx','.html','.htm','.md','.markdown'}:raise ValueError('Choose EPUB, AZW3, KFX, HTML or Markdown output.')
+ report={'source':str(src),'destination':str(dest),'preflight':{'issues':[]},'repairs':[]}
+ try:
+  preflight(src,cfg,report)
+  if src.suffix.lower()=='.epub' and dest.suffix.lower()=='.kfx':
+   from sota_folio.convert.kfx.writer import check_source_epub
+   check_source_epub(src)
+  _convert_book(src,dest,cfg,force,report)
+ except Exception as error:
+  report['status']='failed'
+  report['error']=str(error)
+  report.pop('output',None)
+  path=save_conversion_report(dest,report)
+  if path:
+   error.conversion_report=path
+   error.add_note('Conversion report: '+path)
+  raise
+ report['status']='passed'
+ if report['preflight']['issues'] or report['repairs'] or report.get('warnings'):
+  path=save_conversion_report(dest,report)
+  if path:report['report_path']=path
+  else:report.setdefault('warnings',[]).append('The book was saved, but the conversion report could not be written.')
+ return report
+
+
+def _convert_book(src,dest,cfg,force,report):
+ from sota_folio.pdf.converter import convert
+ from sota_folio.files import staged_book
+ from sota_folio.convert.mobi.reader import convert_mobi
+ from sota_folio.convert.documents import write_document_epub
+ from sota_folio.convert.epub.cleanup import clean_epub
+ from sota_folio.convert.export import export_epub
+ from sota_folio.convert.kfx.writer import _index_href
+ from sota_folio.convert.azw3.writer import convert_epub
+ from sota_folio.kindle.cover import prepare_epub_cover
+ from sota_folio.convert.epub.structure import validate_epub
+ warnings=[]
+ with staged_book(dest,force,warnings) as output,tempfile.TemporaryDirectory(prefix='ebook-pipeline-') as temp:
+  work=Path(temp);raw=work/'source.epub'
+  if src.suffix.lower()=='.epub':raw=src
+  elif src.suffix.lower()=='.pdf':
+   from sota_folio.pdf.converter import FIELDS
+   report.update(convert(src,raw,{k:v for k,v in cfg.items() if k in FIELDS}))
+  elif src.suffix.lower() in {'.mobi','.azw3','.azw','.prc'}:report.update(convert_mobi(src,raw,remove_watermark=False))
+  else:report.update(write_document_epub(src,raw,promotions=cfg.get('remove_watermark',True)))
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  totals=report.setdefault('cleanup',{})
+  for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
+  report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))
+  report['repairs'].extend(cleaned.get('repairs', []))
+  if cfg.get('jpeg_compatibility',False):
+   from sota_folio.convert.epub.jpeg import convert_epub_images
+   jpeg_clean=work/'jpeg.epub';image_result=convert_epub_images(clean,jpeg_clean)
+   clean=jpeg_clean;report['jpeg_compatibility_images']=image_result['images_converted']
+   report['warnings'].extend(image_result.get('warnings',[]))
+  covered=work/'covered.epub'
+  epub_cover=prepare_epub_cover(clean,covered,_index_href,preserve_artwork=True)
+  checked_epub=validate_epub(covered)
+  clean=covered
+  if epub_cover['action']!='kept' or epub_cover.get('pages_repaired'):
+   report['repairs'].append({'kind':'epub_cover',**epub_cover})
+  if dest.suffix.lower()=='.epub':
+   shutil.copyfile(clean,output)
+   report['validation']={**checked_epub,'cover':epub_cover}
+  elif dest.suffix.lower()=='.azw3':
+   from sota_folio.convert.mobi._mobi.mobi_header import MobiHeader
+   from sota_folio.convert.mobi._mobi.mobi_sectioner import Sectionizer
+   if any('Private-use' in w for w in cleaned.get('warnings',[])):raise ValueError('This EPUB needs embedded fonts for private symbols. Keep the cleaned EPUB; AZW3 conversion cannot safely preserve those symbols.')
+   cover_source=work/'kindle-cover.epub'
+   cover=prepare_epub_cover(clean,cover_source,_index_href)
+   convert_epub(cover_source,output,optimize_images=False,text_compression=cfg.get('azw3_text_compression','palmdoc'))
+   sections=Sectionizer(str(output))
+   header=MobiHeader(sections,0)
+   offsets=sections.sectionoffsets
+   if (not header.isK8() or offsets[0] < 78 + 8 * sections.num_sections
+       or any(a >= b for a,b in zip(offsets,offsets[1:]))):
+    raise ValueError('The generated AZW3 failed its KF8 record integrity check.')
+   from sota_folio.kindle.cover import verify_azw3_thumbnail
+   thumb=verify_azw3_thumbnail(sections,header)
+   report['validation']={'status':'passed','format':'KF8','records':sections.num_sections,'cover':cover,'thumbnail':thumb}
+  elif dest.suffix.lower()=='.kfx':
+   from sota_folio.convert.kfx.writer import write_kfx
+   if any('Private-use' in w for w in cleaned.get('warnings',[])):
+    raise ValueError('This EPUB needs embedded fonts for private symbols. Keep the EPUB to preserve those symbols.')
+   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False))
+   if warning:=report['validation'].get('cover_warning'):
+    report['warnings'].append(warning)
+   navigation=report['validation']['navigation']
+   if navigation['blank_spine_items_removed'] or navigation['contents_links_retargeted'] or navigation['opening_changed']:
+    report['repairs'].append({'kind':'kfx_navigation', **navigation})
+   report['warnings'].extend(navigation['issues'])
+   report['warnings'].extend(report['validation']['link_warnings'])
+   omitted=report['validation']['missing_contents_entries']
+   if omitted:
+    preview=', '.join(omitted[:4])
+    if len(omitted)>4:preview+=f' and {len(omitted)-4} more'
+    report['warnings'].append('KFX contents entries omitted by the writer: '+preview)
+  else:
+   # Export resources next to the final filename, not inside the temporary work area.
+   staged_export=dest.parent/('.export-'+output.stem+dest.suffix)
+   exported=export_epub(clean,staged_export,asset_stem=dest.stem)
+   try:shutil.move(str(staged_export),str(output))
+   finally:staged_export.unlink(missing_ok=True)
+   report['assets_folder']=exported.get('assets_folder')
+   report['validation']={'status':'passed','format':dest.suffix.lower(),'check':'exported from a validated EPUB'}
+  cover=report.get('validation',{}).get('cover')
+  if dest.suffix.lower() in {'.azw3','.kfx'} and cover and (cover['action']!='kept' or cover.get('pages_repaired')):
+   report['repairs'].append({'kind':'kindle_cover',**cover})
+  report['output']=str(dest);report['output_bytes']=output.stat().st_size
+ report.setdefault('warnings',[]).extend(warnings)
+ report['document_pipeline']=True
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(prog='python -m sota_folio.convert', description=__doc__)
+    parser.add_argument('input')
+    parser.add_argument('output')
+    parser.add_argument('--force', action='store_true')
+    parser.add_argument('--keep-reader-styles', action='store_true')
+    parser.add_argument('--no-promotion-cleanup', action='store_true')
+    parser.add_argument('--no-paragraph-joining', action='store_true')
+    args = parser.parse_args()
+    config = {
+        'reader_formatting': not args.keep_reader_styles,
+        'remove_watermark': not args.no_promotion_cleanup,
+        'join_broken_paragraphs': not args.no_paragraph_joining,
+    }
+    print(json.dumps(convert_book(args.input, args.output, config, args.force),
+                     ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()
+

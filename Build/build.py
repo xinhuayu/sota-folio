@@ -13,25 +13,20 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_ROOT = "Sota Folio"
 ZIP_NAME = "sota-folio-windows-x64.zip"
 APP_FILES = (
-    "ai_integrity.py", "ai_key_store.py", "ai_review_ui.py",
-    "azw3_high_quality.py", "azw3_image_compression.py", "azw3_jpeg_compatibility.py",
-    "book_checks.py", "book_cleanup.py", "book_documents.py", "book_export.py",
-    "book_filenames.py", "book_kfx.py", "book_pipeline.py", "book_repair.py",
-    "epub_jpeg_compatibility.py", "epub_to_azw3.py", "epub_watermarks.py",
-    "kfx_image_compression.py", "kfx_navigation.py", "kindle_cover.py", "kindle_transfer.py",
-    "local_ocr.ps1", "lossless_images.py", "mobi_conversion.py", "pdf_to_epub.py",
-    "pdf_to_epub_app.pyw", "pdf_watermarks.py", "Open Sota Folio.cmd",
-    "Build Sota Folio.cmd", "README.md", "LICENSE", "Build/build.py", "Build/KindleUsb.cs",
+    "Open Sota Folio.cmd", "Build Sota Folio.cmd", "README.md", "LICENSE",
+    "Build/build.py", "Build/KindleUsb.cs",
     "Build/Prepare-Windows.ps1", "Build/Build-Windows.ps1", "Build/make_release.py",
     "requirements.txt", "docs/DEVELOPMENT.md", "docs/AI_REVIEW.md", "docs/RELEASING.md",
     ".gitattributes", ".gitignore", ".github/workflows/windows.yml",
 )
+APP_TREES = ("sota_folio", "Licenses", "Source/boko", "Source/fonts")
 TESTS = (
     "test_azw3_structure", "test_compact_azw3", "test_text_boundaries", "test_pdf_page_ranges",
     "test_kindle_transfer", "test_image_quality", "test_review_fixes", "test_scan_headings",
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",
     "test_document_pipeline", "test_epub_jpeg", "test_kfx_linked_images",
     "test_kindle_navigation", "test_ai_integrity", "test_ai_recovery", "test_runtime_security",
+    "test_package_layout",
 )
 ARCHIVES = (
     "pymupdf-1.28.2.tar.gz", "mupdf-1.28.2-source.tar.gz", "KindleUnpack.zip",
@@ -68,13 +63,18 @@ def tree_files(folder):
             yield path
 
 
-def package_files():
+def source_files():
     paths = [ROOT / name for name in APP_FILES]
     paths.extend(ROOT / "Build" / f"{test}.py" for test in TESTS)
+    for directory in APP_TREES:
+        paths.extend(tree_files(ROOT / directory))
+    return paths
+
+
+def package_files():
+    paths = source_files()
     paths.extend(ROOT / "runtime" / name for name in RUNTIME_FILES)
     paths.extend(ROOT / "Source" / "archives" / name for name in ARCHIVES)
-    for directory in ("_mobi", "_kf8", "Licenses", "Source/boko", "Source/fonts"):
-        paths.extend(tree_files(ROOT / directory))
     for directory in RUNTIME_TREES:
         paths.extend(tree_files(ROOT / "runtime" / directory))
     for path in paths:
@@ -102,8 +102,9 @@ def build_zip():
                     raise ValueError(f"ZIP integrity check failed: {corrupt}")
                 archive.extractall(unpacked)
             release = Path(unpacked) / PACKAGE_ROOT
-            subprocess.run([str(release / "runtime" / "python.exe"), "-B", "-X", "utf8",
-                            "-m", "Build.test_runtime_security"], cwd=release, check=True)
+            for test in ("test_runtime_security", "test_package_layout"):
+                subprocess.run([str(release / "runtime" / "python.exe"), "-B", "-X", "utf8",
+                                "-m", f"Build.{test}"], cwd=release, check=True)
         destination = output / ZIP_NAME
         package.replace(destination)
         print(f"Built {destination}")

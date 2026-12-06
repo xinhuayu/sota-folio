@@ -19,7 +19,26 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build\Build-Windows.ps
 
 The script creates a local virtual environment, installs the pinned Python packages, builds Boko and the Kindle USB helper, and opens the app. Use `-Target Check` to build and validate without opening the window. Pass `-Python` or `-Cargo` with the executable path if the default tool is unavailable.
 
-For scripted conversions, run `book_pipeline.py --help` or `pdf_to_epub.py --help` with the virtual environment's Python. The optional native lossless JPEG optimizer uses `runtime/turbojpeg/turbojpeg.dll` when supplied.
+Run these commands from the checkout with the virtual environment's Python.
+
+```powershell
+.\.venv\Scripts\python.exe -m sota_folio.convert --help
+.\.venv\Scripts\python.exe -m sota_folio.pdf --help
+```
+
+The first command opens the multi-format conversion help. The second opens the PDF inspection and conversion help. Use `python -m sota_folio` to open the desktop app. The optional native lossless JPEG optimizer uses `runtime/turbojpeg/turbojpeg.dll` when supplied.
+
+## Source layout
+
+| Folder | What it contains |
+| --- | --- |
+| [sota_folio](../sota_folio) | Windows interface and shared file, image, and filename helpers |
+| [sota_folio/convert](../sota_folio/convert) | Conversion pipeline, document import, and format-specific code for EPUB, KFX, AZW3, and MOBI |
+| [sota_folio/pdf](../sota_folio/pdf) | PDF conversion, scan detection, OCR, and PDF watermark cleanup |
+| [sota_folio/kindle](../sota_folio/kindle) | Kindle USB transfer and cover thumbnails |
+| [sota_folio/review](../sota_folio/review) | Optional AI review, review UI, and key storage |
+| [Source/boko](../Source/boko) | Modified Rust KFX writer |
+| [Build](../Build) | Build scripts, Windows USB helper source, and regression checks |
 
 ## Rebuild the portable and source ZIPs
 

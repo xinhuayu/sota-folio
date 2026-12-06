@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import os,json,shutil
-from kindle_transfer import copy_to_folder,copy_to_kindle,_io_path
+from sota_folio.kindle.transfer import copy_to_folder,copy_to_kindle,_io_path
 
 def main():
  with TemporaryDirectory() as tmp:
@@ -14,13 +14,13 @@ def main():
   assert copy_to_folder(source,docs,replace_existing=True,backup_folder=backups)['kindle_already_present']
   assert len(list(backups.glob('*')))==1
   source.write_bytes(b'another edition')
-  with patch('kindle_transfer.os.replace',side_effect=OSError('simulated disconnect')):
+  with patch('sota_folio.kindle.transfer.os.replace',side_effect=OSError('simulated disconnect')):
    try:copy_to_folder(source,docs,replace_existing=True,backup_folder=backups)
    except OSError:pass
    else:raise AssertionError('Failure not reported')
   assert target.read_bytes()==b'new content'
   assert [p.name for p in docs.iterdir()]==['Book.azw3']
-  with patch('kindle_transfer.shutil.copyfileobj',side_effect=OSError('backup disk full')):
+  with patch('sota_folio.kindle.transfer.shutil.copyfileobj',side_effect=OSError('backup disk full')):
    try:copy_to_folder(source,docs,replace_existing=True,backup_folder=backups)
    except OSError:pass
    else:raise AssertionError('Backup failure not reported')

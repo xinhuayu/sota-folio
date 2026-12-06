@@ -8,9 +8,9 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from PIL import Image, ImageDraw
 
-from book_kfx import _run, make_kindle_thumbnail, write_kfx
-from epub_to_azw3 import resource
-from pdf_to_epub import validate_epub
+from sota_folio.convert.kfx.writer import _run, make_kindle_thumbnail, write_kfx
+from sota_folio.convert.azw3.writer import resource
+from sota_folio.convert.epub.structure import validate_epub
 
 HTML = "http://www.w3.org/1999/xhtml"
 EPUB = "http://www.idpf.org/2007/ops"

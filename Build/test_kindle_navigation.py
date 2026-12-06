@@ -8,11 +8,11 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image
 
-from _mobi.mobi_k8proc import K8Processor
-from book_kfx import _run, inspect_kfx, make_kindle_thumbnail, write_kfx
-from kindle_cover import COVER_BYTES, COVER_SIZE
-from kfx_navigation import book_parts, chapter_state, read_navigation, read_xhtml
-from epub_to_azw3 import resource
+from sota_folio.convert.mobi._mobi.mobi_k8proc import K8Processor
+from sota_folio.convert.kfx.writer import _run, inspect_kfx, make_kindle_thumbnail, write_kfx
+from sota_folio.kindle.cover import COVER_BYTES, COVER_SIZE
+from sota_folio.convert.kfx.navigation import book_parts, chapter_state, read_navigation, read_xhtml
+from sota_folio.convert.azw3.writer import resource
 
 
 def check_kf8_duplicate_names():

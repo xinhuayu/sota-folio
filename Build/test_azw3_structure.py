@@ -6,9 +6,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from _kf8.palmdoc import palmdoc_decompress
+from sota_folio.convert.azw3._kf8.palmdoc import palmdoc_decompress
 from Build.test_compact_azw3 import decode_huffman
-from epub_watermarks import clean_epub_watermarks
+from sota_folio.convert.epub.watermarks import clean_epub_watermarks
 
 
 def uint(data, offset):

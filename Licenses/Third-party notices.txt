@@ -3,11 +3,12 @@ Sōta Folio third-party notices
 Boko 0.6.0, modified. GPL-3.0-or-later. Source and original license are in
 Source/boko. Upstream is https://github.com/zacharydenton/boko
 
-KindleUnpack. GPL-3.0. Source is in _mobi and its license is in this folder.
+KindleUnpack. GPL-3.0. Source is in sota_folio/convert/mobi/_mobi and its
+license is in this folder.
 Copyright and attribution are retained in the source.
 
 Parts of the KF8 record encoding and PalmDOC codec are adapted from
-Convertext 0.4.0. See _kf8/LICENSE.
+Convertext 0.4.0. See sota_folio/convert/azw3/_kf8/LICENSE.
 
 STIX Two Math is distributed under the SIL Open Font License. The full font
 is in Source/fonts. Its notice is in this folder. The smaller Boko fallback

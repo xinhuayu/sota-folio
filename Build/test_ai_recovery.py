@@ -7,9 +7,9 @@ import copy
 import json
 import xml.etree.ElementTree as ET
 import pymupdf
-import ai_integrity as ai
-from book_documents import write_document_epub
-from pdf_to_epub import convert
+import sota_folio.review.integrity as ai
+from sota_folio.convert.documents import write_document_epub
+from sota_folio.pdf.converter import convert
 from Build.test_ai_integrity import fixture, FakeReviewer
 
 
@@ -78,7 +78,7 @@ def main():
                     self.calls.append('limited');raise ai.RateLimitError(1)
                 return super().screen(chunk)
         limited,mapper=ai.create_review(epub,pdf,root/'reports',max_requests=10)
-        with patch('ai_integrity.time.sleep'),patch('ai_integrity.time.monotonic',side_effect=range(100)):
+        with patch('sota_folio.review.integrity.time.sleep'),patch('sota_folio.review.integrity.time.monotonic',side_effect=range(100)):
             ai.run_review(limited,mapper,RateLimited())
         assert limited['requests_used']==4 and limited['coverage']['screened']==1
         # Failed chunk is retried later; completed chunks and checked findings are kept.
@@ -118,7 +118,7 @@ def main():
                 recognised[i]=rows
             images.save(scan)
         converted=root/'scan.epub'
-        with patch('pdf_to_epub.local_ocr',return_value=recognised):
+        with patch('sota_folio.pdf.converter.local_ocr',return_value=recognised):
             convert(scan,converted,dict(ocr_language='en-US',images='omit',skip_blank_pages=False,
                 chapters=[dict(page=i,title=topic,level=1) for i,topic in enumerate(['Agriculture','Education','Migration','Health'],1)]))
         files,_,blocks=ai.load_book(converted)
@@ -147,7 +147,7 @@ def main():
         ai.run_review(check,mapper,ScanFlag())
         assert any(f['block_id']==block['id'] and f['pages']==[3] and 'provenance' in f['mapping'] for f in check['findings'])
         assert ai.plan_review(dropped,scan)['exact_page_map']
-        from book_cleanup import clean_tree
+        from sota_folio.convert.epub.cleanup import clean_tree
         merged=ET.fromstring('<html><body><p data-source-pages="1">A sufficiently long paragraph that continues without stopping</p><p data-source-pages="2">on the following source page.</p></body></html>')
         clean_tree(merged)
         assert merged.find('.//p').get('data-source-pages')=='1 2'

@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 # The portable Python runtime uses an explicit search path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build import APP_FILES, ROOT, TESTS, ZIP_NAME, tree_files
+from build import ROOT, ZIP_NAME, source_files
 
 
 SOURCE_NAME = 'sota-folio-source.zip'
@@ -53,11 +53,7 @@ def extract(archive, info, destination):
 
 
 def checkout_paths():
-    files = {ROOT / name for name in APP_FILES}
-    files.update(ROOT / 'Build' / f'{test}.py' for test in TESTS)
-    for folder in ('_kf8', '_mobi', 'Licenses', 'Source/boko', 'Source/fonts'):
-        files.update(tree_files(ROOT / folder))
-    return sorted(path.relative_to(ROOT).as_posix() for path in files)
+    return sorted(path.relative_to(ROOT).as_posix() for path in source_files())
 
 
 def populate(stage, portable, source, checkout):
@@ -68,7 +64,8 @@ def populate(stage, portable, source, checkout):
         if digest(portable) != seed['portable_zip_sha256']:
             raise ValueError('The portable ZIP and corresponding-source ZIP must belong to the same release.')
         for name in ('requirements.txt', 'Source/boko/Cargo.lock'):
-            if (ROOT / name).read_bytes() != source_zip.read(source_files[name]):
+            bundled = source_zip.read(source_files[name]).decode('utf-8').replace('\r\n', '\n')
+            if (ROOT / name).read_text(encoding='utf-8') != bundled:
                 raise ValueError(f'{name} has changed. Use a release pair with matching dependency versions.')
         for relative in checkout:
             destination = stage / relative

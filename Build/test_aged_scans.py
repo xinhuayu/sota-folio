@@ -5,7 +5,9 @@ from io import BytesIO
 from zipfile import ZipFile
 import pymupdf as fitz
 from PIL import Image
-from pdf_to_epub import convert,join_text,confident_blank_scan,ocr_candidate,clean_ocr_image
+from sota_folio.pdf.converter import convert
+from sota_folio.pdf.text import join_text
+from sota_folio.pdf.scanner import confident_blank_scan, ocr_candidate, clean_ocr_image
 
 def main():
  assert join_text('worth¬','while',True)=='worthwhile'
@@ -27,7 +29,7 @@ def main():
    assert ocr_candidate(d[2]),'Garbage text layer was accepted'
    assert confident_blank_scan(d[2])
    assert not confident_blank_scan(d[0]),'Real title image considered blank'
-  with patch('pdf_to_epub.local_ocr',return_value={}) as ocr:
+  with patch('sota_folio.pdf.converter.local_ocr',return_value={}) as ocr:
    report=convert(source,root/'out.epub',{'ocr_language':'en-US','ocr_start_page':2,'chapters':[dict(page=2,title='Main text',level=1)]})
    assert all(p>=2 for p in ocr.call_args.args[1])
   assert report['ocr_start_page']==2 and report['blank_scan_pages_skipped']==[3]

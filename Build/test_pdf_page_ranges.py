@@ -6,8 +6,8 @@ import hashlib
 import struct
 import pymupdf
 from PIL import Image
-from pdf_to_epub import convert, validate_pdf_page_range
-from _kf8.palmdoc import palmdoc_decompress
+from sota_folio.pdf.converter import convert, validate_pdf_page_range
+from sota_folio.convert.azw3._kf8.palmdoc import palmdoc_decompress
 
 
 def main():

@@ -2,7 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import pymupdf as fitz
-from pdf_to_epub import printed_contents_headings, scan_margin_artifact,find_headings,convert
+from sota_folio.pdf.converter import printed_contents_headings, scan_margin_artifact,find_headings,convert
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
 

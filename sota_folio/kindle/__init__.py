@@ -1,0 +1,1 @@
+"""Sōta Folio kindle package."""

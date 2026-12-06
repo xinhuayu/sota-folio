@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from PIL import Image
 
-from book_kfx import _run, write_kfx
-from kindle_transfer import copy_to_folder, copy_to_kindle
+from sota_folio.convert.kfx.writer import _run, write_kfx
+from sota_folio.kindle.transfer import copy_to_folder, copy_to_kindle
 
 
 def make_covered_kfx(root):
@@ -50,7 +50,7 @@ def check_cover_transfer(root, device, portable):
     index.write_bytes(b'original index bytes')
     target = root / 'system' / 'thumbnails' / cover_name
 
-    with patch('kindle_transfer.discover_kindles', return_value=[device]):
+    with patch('sota_folio.kindle.transfer.discover_kindles', return_value=[device]):
         result = copy_to_kindle(source, device, name='Name chosen for USB.kfx')
         book = Path(result['kindle_copy'])
         assert result['kindle_verified'] and result['kindle_thumbnail'] == 'added'
@@ -66,7 +66,7 @@ def check_cover_transfer(root, device, portable):
         assert repeated['kindle_already_present'] and repeated['kindle_thumbnail'] == 'already present'
         assert target.read_bytes() == b'previous thumbnail'
 
-        with patch('kindle_transfer._copy_mounted_thumbnail', side_effect=OSError('cache write failed')):
+        with patch('sota_folio.kindle.transfer._copy_mounted_thumbnail', side_effect=OSError('cache write failed')):
             result = copy_to_kindle(source, device, name=book.name)
             assert result['kindle_verified'] and result['kindle_thumbnail_warning'] == 'cache write failed'
         assert book.read_bytes() == source.read_bytes() == source_bytes
@@ -78,8 +78,8 @@ def check_cover_transfer(root, device, portable):
         assert request['thumbnail_book_sha256'] == sha256(source_bytes).hexdigest()
         return {'kindle_verified': True, 'kindle_thumbnail': 'added'}
 
-    with patch('kindle_transfer.discover_kindles', return_value=[portable]), patch(
-        'kindle_transfer._shell', side_effect=receive
+    with patch('sota_folio.kindle.transfer.discover_kindles', return_value=[portable]), patch(
+        'sota_folio.kindle.transfer._shell', side_effect=receive
     ) as transfer:
         assert copy_to_kindle(source, portable)['kindle_thumbnail'] == 'added'
         assert not Path(transfer.call_args.args[0]['thumbnail']).exists()
@@ -103,27 +103,27 @@ def main():
         device = dict(id='test', kind='folder', path=str(docs))
         epub = root / 'Book.epub'
         epub.write_bytes(b'epub test')
-        with patch('kindle_transfer.discover_kindles', return_value=[device]):
+        with patch('sota_folio.kindle.transfer.discover_kindles', return_value=[device]):
             result = copy_to_kindle(epub, device)
             assert Path(result['kindle_copy']).parent == root / 'EPUB Books'
             assert Path(result['kindle_copy']).read_bytes() == epub.read_bytes()
             assert copy_to_kindle(epub, device)['kindle_already_present']
         native = root / 'New Kindle book.kfx'
         native.write_bytes(b'KFX test')
-        with patch('kindle_transfer.discover_kindles', return_value=[device]):
+        with patch('sota_folio.kindle.transfer.discover_kindles', return_value=[device]):
             copied = copy_to_kindle(native, device)
             assert Path(copied['kindle_copy']) == docs / native.name
             assert Path(copied['kindle_copy']).read_bytes() == native.read_bytes()
             assert copied.get('kindle_thumbnail_warning') and not copied.get('kindle_thumbnail')
             assert copy_to_kindle(native, device)['kindle_already_present']
         portable = dict(id='mtp', kind='mtp', path='')
-        with patch('kindle_transfer.discover_kindles', return_value=[portable]), patch(
-            'kindle_transfer._shell', return_value={'kindle_verified': True}
+        with patch('sota_folio.kindle.transfer.discover_kindles', return_value=[portable]), patch(
+            'sota_folio.kindle.transfer._shell', return_value={'kindle_verified': True}
         ) as native_transfer:
             assert copy_to_kindle(native, portable, name='Exact Name.kfx')['kindle_verified']
             sent = native_transfer.call_args.args[0]
             assert sent['action'] == 'copy' and sent['name'] == 'Exact Name.kfx'
-        with patch('kindle_transfer.discover_kindles', return_value=[]):
+        with patch('sota_folio.kindle.transfer.discover_kindles', return_value=[]):
             try:
                 copy_to_kindle(source, device)
             except OSError:

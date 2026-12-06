@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 import pymupdf
 from PIL import Image
 
-from book_documents import write_document_epub
-from ai_integrity import (OpenAIClient, ReviewError, create_review, run_review,
+from sota_folio.convert.documents import write_document_epub
+from sota_folio.review.integrity import (OpenAIClient, ReviewError, create_review, run_review,
                           plan_review, set_decision, save_reviewed_copy,
                           verify_finding, load_review, digest, _validated_findings,
                           chunks_for, NoRedirect, safe_slot)

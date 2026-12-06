@@ -7,9 +7,11 @@ import xml.etree.ElementTree as ET
 import hashlib
 import json
 import pymupdf as fitz
-from pdf_to_epub import convert, join_text, heading_match, load_config, pdf_lines, validate_epub
-from epub_watermarks import clean_epub_watermarks
-from epub_to_azw3 import Chapters
+from sota_folio.pdf.converter import convert, heading_match, load_config
+from sota_folio.pdf.text import join_text, pdf_lines
+from sota_folio.convert.epub.structure import validate_epub
+from sota_folio.convert.epub.watermarks import clean_epub_watermarks
+from sota_folio.convert.azw3.writer import Chapters
 
 
 def test_pdf_invalid_text_layer(root):
@@ -24,7 +26,7 @@ def test_pdf_invalid_text_layer(root):
             line['text'] = line['text'].replace('What', 'W\x18at')
             yield line
 
-    with patch('pdf_to_epub.pdf_lines', damaged_text):
+    with patch('sota_folio.pdf.converter.pdf_lines', damaged_text):
         report = convert(pdf, epub, {'ocr': 'off', 'ocr_language': 'en-US'})
     assert report['cleanup']['invalid_xml_characters_replaced'] == 1
     assert validate_epub(epub)['status'] == 'passed'

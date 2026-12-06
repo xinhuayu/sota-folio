@@ -5,10 +5,10 @@ from zipfile import ZipFile
 from io import BytesIO
 import hashlib, xml.etree.ElementTree as ET
 from PIL import Image
-from book_documents import write_document_epub
-from epub_jpeg_compatibility import convert_epub_images
-from book_pipeline import convert_book
-from pdf_to_epub import validate_epub
+from sota_folio.convert.documents import write_document_epub
+from sota_folio.convert.epub.jpeg import convert_epub_images
+from sota_folio.convert.pipeline import convert_book
+from sota_folio.convert.epub.structure import validate_epub
 
 
 def main():

@@ -5,12 +5,12 @@ from zipfile import ZipFile
 from io import BytesIO
 import struct,hashlib,xml.etree.ElementTree as ET,shutil
 from PIL import Image
-from mobi_conversion import convert_mobi
-from epub_to_azw3 import convert_epub
-from _kf8 import records
+from sota_folio.convert.mobi.reader import convert_mobi
+from sota_folio.convert.azw3.writer import convert_epub
+from sota_folio.convert.azw3._kf8 import records
 from Build.test_azw3_structure import index_entries
-from _kf8.palmdoc import palmdoc_decompress
-from azw3_jpeg_compatibility import _text_record
+from sota_folio.convert.azw3._kf8.palmdoc import palmdoc_decompress
+from sota_folio.convert.azw3.jpeg import _text_record
 
 def legacy_book(path,encrypted=False):
     text=b'<html><head><title>Legacy test</title></head><body><h1 id="one">One</h1><p>Legacy searchable text and equation x = y + 2.</p><img recindex="1"><h2 id="two">Two</h2><p>Second chapter text.</p><a href="#one">Back</a></body></html>'
@@ -43,7 +43,7 @@ def main():
             assert any(n.endswith('.png') for n in z.namelist())
         azw=root/'legacy.azw3';convert_mobi(mobi,azw);assert b'Legacy searchable text' in read_text(azw)
         kf8=root/'kf8.mobi';convert_epub(epub,kf8);converted=root/'kf8.epub';convert_mobi(kf8,converted)
-        from book_pipeline import convert_book
+        from sota_folio.convert.pipeline import convert_book
         for suffix in ('.azw3', '.azw', '.prc'):
             alias=root/('source'+suffix);shutil.copy2(kf8,alias)
             before=hashlib.sha256(alias.read_bytes()).digest()

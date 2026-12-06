@@ -8,9 +8,9 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageDraw
 
-from _kf8.huffcdic import compress_records, HuffmanCodec
-from _kf8.palmdoc import _compress, palmdoc_compress, palmdoc_decompress
-from epub_to_azw3 import Chapters, ImageRecords
+from sota_folio.convert.azw3._kf8.huffcdic import compress_records, HuffmanCodec
+from sota_folio.convert.azw3._kf8.palmdoc import _compress, palmdoc_compress, palmdoc_decompress
+from sota_folio.convert.azw3.writer import Chapters, ImageRecords
 
 
 def decode_huffman(data, dictionaries):

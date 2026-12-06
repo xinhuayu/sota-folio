@@ -4,8 +4,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 import struct
-import epub_to_azw3 as converter
-from _kf8.palmdoc import palmdoc_decompress
+import sota_folio.convert.azw3.writer as converter
+from sota_folio.convert.azw3._kf8.palmdoc import palmdoc_decompress
 from Build.test_compact_azw3 import decode_huffman
 
 

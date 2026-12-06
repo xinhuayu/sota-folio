@@ -9,7 +9,10 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from PIL import Image, ImageTk
+
 from sota_folio.filenames import available_output, book_filename, folder_filename_limit, pinyin_title
+from sota_folio.paths import LOGO_PATH
 
 APP_NAME = "Sōta Folio"
 
@@ -45,6 +48,19 @@ def main():
 
     root = tk.Tk()
     root.title(APP_NAME)
+    try:
+        with Image.open(LOGO_PATH) as source:
+            logo = source.convert("RGBA")
+    except OSError:
+        logo = None
+    if logo is not None:
+        # Frame the visible mark while keeping the original square PNG as the asset.
+        bounds = logo.getchannel("A").point(lambda alpha: 255 if alpha >= 16 else 0).getbbox()
+        logo = logo.crop(bounds) if bounds else None
+    if logo is not None:
+        icon = logo.copy()
+        icon.thumbnail((48, 48), Image.Resampling.LANCZOS)
+        root.iconphoto(True, ImageTk.PhotoImage(icon, master=root))
     root.columnconfigure(0, weight=1)
     root.rowconfigure(0, weight=1)
     root.option_add("*TCombobox*Listbox.font", "TkTextFont")
@@ -69,6 +85,12 @@ def main():
             for ui_font in ui_fonts:
                 ui_font.configure(family="Segoe UI", size=11)
             panel.configure(padding=root.winfo_pixels("14p"))
+            if logo is not None:
+                size = root.winfo_pixels("80p")
+                display_logo = logo.copy()
+                display_logo.thumbnail((size, size), Image.Resampling.LANCZOS)
+                logo_label.image = ImageTk.PhotoImage(display_logo, master=root)
+                logo_label.configure(image=logo_label.image, padding=(0, 0, root.winfo_pixels("12p"), 0))
             style.configure(
                 "TButton", padding=(root.winfo_pixels("6p"), root.winfo_pixels("2p"))
             )
@@ -1103,8 +1125,14 @@ def main():
 
     heading_frame = ttk.Frame(panel)
     heading_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-    ttk.Label(heading_frame, text=APP_NAME, font=("Segoe UI", 18, "bold")).pack(anchor="w")
-    ttk.Label(heading_frame, text="Convert, clean up and prepare books for your reader.").pack(anchor="w", pady=(3, 0))
+    if logo is not None:
+        logo_label = ttk.Label(heading_frame)
+        logo_label.pack(side="left")
+        ttk.Label(heading_frame, text="Convert, clean up and prepare books for your reader.",
+                  wraplength="325p").pack(side="left")
+    else:
+        ttk.Label(heading_frame, text=APP_NAME, font=("Segoe UI", 18, "bold")).pack(anchor="w")
+        ttk.Label(heading_frame, text="Convert, clean up and prepare books for your reader.").pack(anchor="w", pady=(3, 0))
     input_frame = ttk.LabelFrame(panel, text="1. Choose books or documents", padding=12)
     input_frame.grid(row=1, column=0, columnspan=2, sticky="ew")
     input_frame.columnconfigure(0, weight=1)

@@ -8,12 +8,13 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pymupdf
+from PIL import Image
 
 from sota_folio.convert.azw3._kf8 import records
 from sota_folio.convert.kfx.writer import BOKO
 from sota_folio.convert.mobi._mobi import kindleunpack
 from sota_folio.kindle import transfer
-from sota_folio.paths import RUNTIME_DIR
+from sota_folio.paths import LOGO_PATH, RUNTIME_DIR
 from sota_folio.pdf import scanner
 
 
@@ -23,6 +24,8 @@ def main():
     assert Path(records.__file__).parent.samefile(app / "convert" / "azw3" / "_kf8")
     assert Path(kindleunpack.__file__).parent.samefile(app / "convert" / "mobi" / "_mobi")
     assert BOKO == RUNTIME_DIR / "boko" / "boko.exe" and BOKO.is_file()
+    with Image.open(LOGO_PATH) as logo:
+        assert logo.mode == "RGBA" and logo.getchannel("A").getextrema() == (0, 255)
 
     def fake_ocr(command, **kwargs):
         worker = Path(command[command.index("-File") + 1])

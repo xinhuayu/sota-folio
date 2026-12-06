@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="220">
+</p>
+
 # Sōta Folio
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**

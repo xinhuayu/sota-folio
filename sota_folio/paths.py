@@ -3,4 +3,6 @@
 from pathlib import Path
 
 
-RUNTIME_DIR = Path(__file__).resolve().parent.parent / "runtime"
+APP_DIR = Path(__file__).resolve().parent
+RUNTIME_DIR = APP_DIR.parent / "runtime"
+LOGO_PATH = APP_DIR / "assets" / "sota-folio-logo.png"

@@ -18,13 +18,14 @@ from sota_folio.pdf import scanner
 
 def main():
     app = RUNTIME_DIR.parent / "sota_folio"
-    assert Path(records.__file__).parent == app / "convert" / "azw3" / "_kf8"
-    assert Path(kindleunpack.__file__).parent == app / "convert" / "mobi" / "_mobi"
+    # The embedded runtime can import through an 8.3 Windows directory alias.
+    assert Path(records.__file__).parent.samefile(app / "convert" / "azw3" / "_kf8")
+    assert Path(kindleunpack.__file__).parent.samefile(app / "convert" / "mobi" / "_mobi")
     assert BOKO == RUNTIME_DIR / "boko" / "boko.exe" and BOKO.is_file()
 
     def fake_ocr(command, **kwargs):
         worker = Path(command[command.index("-File") + 1])
-        assert worker == app / "pdf" / "local_ocr.ps1" and worker.is_file()
+        assert worker.is_file() and worker.samefile(app / "pdf" / "local_ocr.ps1")
         images, results = map(Path, command[-3:-1])
         assert (images / "1.png").is_file()
         results.mkdir()
@@ -38,7 +39,7 @@ def main():
 
     def fake_usb(command, **kwargs):
         helper = Path(command[0])
-        assert helper == RUNTIME_DIR / "kindle_usb.exe" and helper.is_file()
+        assert helper.is_file() and helper.samefile(RUNTIME_DIR / "kindle_usb.exe")
         assert json.loads(Path(command[1]).read_text(encoding="utf-8")) == {"action": "discover"}
         Path(command[2]).write_text('{"devices": []}', encoding="utf-8")
         return subprocess.CompletedProcess(command, 0)

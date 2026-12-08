@@ -34,7 +34,7 @@ The first command opens the multi-format conversion help. The second opens the P
 | --- | --- |
 | [sota_folio](../sota_folio) | Windows interface and shared file, image, and filename helpers |
 | [sota_folio/convert](../sota_folio/convert) | Conversion pipeline, document import, and format-specific code for EPUB, KFX, AZW3, and MOBI |
-| [sota_folio/pdf](../sota_folio/pdf) | PDF conversion, scan detection, OCR, and PDF watermark cleanup |
+| [sota_folio/pdf](../sota_folio/pdf) | PDF conversion, scan detection, OCR, illustration cropping, and PDF watermark cleanup |
 | [sota_folio/kindle](../sota_folio/kindle) | Kindle USB transfer and cover thumbnails |
 | [sota_folio/review](../sota_folio/review) | Optional AI review, review UI, and key storage |
 | [Source/boko](../Source/boko) | Modified Rust KFX writer |

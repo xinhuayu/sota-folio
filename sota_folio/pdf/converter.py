@@ -25,6 +25,7 @@ from sota_folio.images import optimize_image
 from sota_folio.convert.epub.repair import clean_xml_text
 from sota_folio.convert.epub.structure import XHTML, validate_epub, xhtml
 from sota_folio.files import staged_book
+from .illustrations import caption_kind, line_rect, prose_line, scan_illustrations, source_notes
 from .scanner import (
     OcrLanguageUnavailable, confident_blank_scan, layout_sensitive_scan, local_ocr,
     ocr_candidate, readable_scan_line, scan_background, scan_sized_region,
@@ -1458,6 +1459,12 @@ def write_pdf_epub(src, output, cfg):
         if not pages:
             raise ValueError("The selected range contains only confidently blank scanned pages.")
         layout_image_pages = {p for p in pages if layout_sensitive_scan(doc[p - 1])}
+        # A data-heavy page can still have useful prose outside its table.
+        # Keep the embedded lines long enough to attempt a bounded crop.
+        layout_text_candidates = {
+            p for p in layout_image_pages
+            if sum(prose_line(row, doc[p - 1].rect.width) for row in pdf_lines(doc[p - 1])) >= 2
+        }
         layout_rotations = {p: scan_table_rotation(doc[p - 1]) for p in layout_image_pages}
         for p in sorted(layout_image_pages):
             if (not layout_rotations[p] and layout_rotations.get(p - 1) == 90
@@ -1483,7 +1490,10 @@ def write_pdf_epub(src, output, cfg):
         scan_page_set = set(scan_pages)
         cleaned_images = set()
         cfg["_ocr_lines"] = {p: ocr_lines.get(p, []) for p in scan_pages}
-        cfg["_ocr_lines"].update({p: [] for p in pages if p < ocr_start_page or p in layout_image_pages})
+        cfg["_ocr_lines"].update({
+            p: [] for p in pages
+            if p < ocr_start_page or p in layout_image_pages - layout_text_candidates
+        })
         ocr_artwork_pages = set()
         keep_full_page_scans = cfg.get("keep_full_page_scans", False)
         mode = cfg.get("columns", "auto")
@@ -1545,9 +1555,12 @@ def write_pdf_epub(src, output, cfg):
         image_infos = {}
         prepared_lines = {}
         prepared_scan_crops = {}
+        prepared_illustrations = {}
+        cropped_illustration_pages = Counter()
         discarded_crops = defaultdict(set)
         if retain_images and not keep_full_page_scans:
             candidates = []
+            explicit_pages = {region["page"] for region in cfg.get("figure_regions", [])}
             for p in sorted(pages):
                 page = doc[p - 1]
                 images = page.get_image_info(xrefs=True)
@@ -1556,7 +1569,9 @@ def write_pdf_epub(src, output, cfg):
                     continue
                 lines = page_lines(page, cfg)
                 prepared_lines[p] = lines
-                if not usable_scan_text(page, lines):
+                if not usable_scan_text(page, lines) and sum(
+                    prose_line(line, page.rect.width) for line in lines
+                ) < 2:
                     continue
                 retained = []
                 artwork = scanned_artwork(page, ocr_lines.get(p))
@@ -1566,9 +1581,29 @@ def write_pdf_epub(src, output, cfg):
                         discarded_crops[kind].add(p)
                     else:
                         retained.append(box)
+                illustrations = scan_illustrations(
+                    page, lines, retained, column_gutter(lines, page.rect, mode)
+                )
+                # An uncertain numbered crop must not replace the complete original.
+                if p not in explicit_pages and any(
+                    caption_kind(line["text"])
+                    and not any(line_rect(line) in item.rect for item in illustrations)
+                    for line in lines
+                ):
+                    continue
+                retained = [
+                    box for box in retained if not any(
+                        (box & item.rect).get_area() >= box.get_area() * .8
+                        for item in illustrations
+                    )
+                ]
                 # Extensive or fragmented unexplained ink calls for the original scan.
                 if len(retained) > 40 or any(scan_sized_region(page, box) for box in retained):
                     continue
+                if p in layout_image_pages and not illustrations:
+                    continue
+                if illustrations:
+                    prepared_illustrations[p] = illustrations
                 prepared_scan_crops[p] = retained
                 for box in retained:
                     nearby = nearby_crop_text(page.rect, box, lines)
@@ -1582,6 +1617,7 @@ def write_pdf_epub(src, output, cfg):
             for p, boxes in prepared_scan_crops.items():
                 prepared_scan_crops[p] = [box for box in boxes if (p, tuple(box)) not in duplicates]
             discarded_crops["duplicate_text"].update(p for p, _ in duplicates)
+        layout_image_pages.difference_update(prepared_illustrations)
         empty_pages, image_only_pages = [], []
         two_column_pages, artwork_pages, text_table_pages = [], [], []
         skipped_scan_pages, skipped_embedded_text_scan_pages = set(), []
@@ -1589,6 +1625,8 @@ def write_pdf_epub(src, output, cfg):
         for p in sorted(pages):
             page = doc[p - 1]
             lines = prepared_lines.pop(p) if p in prepared_lines else page_lines(page, cfg)
+            if p in layout_image_pages:
+                lines = []
             source_lines = [
                 dict({key: row[key] for key in ('x', 'y', 'right', 'bottom') if key in row},
                      text=clean_xml_text(row['text']))
@@ -1624,7 +1662,7 @@ def write_pdf_epub(src, output, cfg):
 
             image_folios = None
 
-            def add_artwork(rect, asset, image=None, cells=None):
+            def add_artwork(rect, asset, image=None, cells=None, scanned_caption=None):
                 nonlocal image_folios
                 if image_folios is None:
                     image_folios = (
@@ -1661,17 +1699,35 @@ def write_pdf_epub(src, output, cfg):
                         image = {"ext": "png", "image": payload}
                     extension, data = compress_image(image)
                     assets[asset] = (f"img{len(assets):04}.{extension}", data)
-                caption = artwork_caption(
-                    [l for l in lines if id(l) not in consumed], rect
-                )
-                consumed.update(id(l) for l in caption)
                 text = ""
-                for line in caption:
-                    text = join_text(text, line["text"], english)
-                if cells is None:
-                    kind, value = "image", (asset, text)
+                notes = []
+                if scanned_caption is not None:
+                    # Caption and credits are already visible in this complete scan crop.
+                    kind, value = "structured-image", (asset, scanned_caption, "", notes)
                 else:
-                    kind, value = "table", table_markup(cells, text)
+                    nearby = [l for l in lines if id(l) not in consumed]
+                    caption = artwork_caption(nearby, rect)
+                    for line in caption:
+                        text = join_text(text, line["text"], english)
+                    consumed.update(id(l) for l in caption)
+                    if caption or cells is not None:
+                        context = fitz.Rect(rect)
+                        for line in caption:
+                            context |= line_rect(line)
+                        side = column_side(rect.x0, rect.x1, gutter)
+                        attached = source_notes(
+                            [l for l in nearby if id(l) not in consumed], context,
+                            left=gutter if side == 1 else None,
+                            right=gutter if side == 0 else None,
+                        )
+                        consumed.update(id(l) for l in attached)
+                        notes = [line["text"] for line in attached]
+                    if cells is None:
+                        kind, value = "image", (asset, text, text, notes)
+                    else:
+                        kind, value = "table", table_markup(cells, text)
+                        if notes:
+                            value += ''.join(f'<p class="note">{html.escape(note)}</p>' for note in notes)
                 events.append((rect.y0, kind, value, rect.x0, rect.x1))
 
             for i, (rect, cells) in enumerate(regions):
@@ -1683,6 +1739,17 @@ def write_pdf_epub(src, output, cfg):
                     and rect.y0 <= (l["y"] + l["bottom"]) / 2 <= rect.y1
                 )
                 add_artwork(rect, asset, cells=cells)
+            for i, illustration in enumerate(prepared_illustrations.pop(p, ())):
+                rect = illustration.rect
+                if any((rect & old).get_area() >= rect.get_area() * .8 for old, _ in regions):
+                    continue
+                for line in lines:
+                    box = line_rect(line)
+                    if not box.is_empty and (box & rect).get_area() >= box.get_area() * .68:
+                        consumed.add(id(line))
+                add_artwork(rect, ("scan-figure", p, i), scanned_caption=illustration.caption)
+                regions.append((rect, None))
+                cropped_illustration_pages[p] += 1
             # Crop bounds can include text that was masked during detection.
             # Keep that text searchable in the ebook.
             for i, rect in enumerate(scan_crops):
@@ -1787,7 +1854,7 @@ def write_pdf_epub(src, output, cfg):
             if not lines:
                 textless = (
                     image_only_pages
-                    if any(e[1] == "image" for e in events)
+                    if any(e[1] in ("image", "structured-image") for e in events)
                     else empty_pages
                 )
                 textless.append(p)
@@ -1850,17 +1917,18 @@ def write_pdf_epub(src, output, cfg):
                 if current is None:
                     heading(dict(title=front_matter, level=1))
                 side = column_side(x0, x1, gutter)
-                if kind in ("image", "table"):
+                if kind in ("image", "structured-image", "table"):
                     if kind == "table":
                         block = value
                     else:
-                        asset, caption = value
-                        escaped = html.escape(caption)
-                        label = f"<figcaption>{escaped}</figcaption>" if escaped else ""
+                        asset, alt, caption, notes = value
+                        caption_lines = [html.escape(s) for s in (caption, *notes) if s]
+                        label = f"<figcaption>{'<br/>'.join(caption_lines)}</figcaption>" if caption_lines else ""
                         fallback_alt = 'Original book illustration' if english else '原書插圖' if traditional else '原书插图'
-                        block = f'<figure><img src="images/{assets[asset][0]}" alt="{escaped or fallback_alt}"/>{label}</figure>'
+                        block = f'<figure><img src="images/{assets[asset][0]}" alt="{html.escape(alt) or fallback_alt}"/>{label}</figure>'
                     if (
                         pending
+                        and kind != "structured-image"
                         and (gutter is not None or regions)
                         and not SENTENCE_END.search(pending)
                     ):
@@ -2059,6 +2127,7 @@ def write_pdf_epub(src, output, cfg):
         "ocr_unreadable_pages": unreadable_scans,
         "ocr_retained_image_pages": sorted(ocr_artwork_pages),
         "rendered_artwork_pages": artwork_pages,
+        "cropped_scan_illustrations": dict(cropped_illustration_pages),
         "text_table_pages": text_table_pages,
         "removed_folios": sum(
             len(keys) for p, keys in cfg["_folio_keys"].items() if p in pages

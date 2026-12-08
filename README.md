@@ -22,7 +22,7 @@ The ZIP includes Python and the conversion tools. You can convert books offline 
 
 ## What it does
 
-- **Recover text from scans.** Reuse a usable PDF text layer or recognize text with the Windows OCR language packs. Correct reading order, reconnect paragraphs and split words, and remove repeated page headings and folios. Keep illustrations, tables, and difficult scan regions where possible. Choose a physical PDF page range or an OCR start page.
+- **Recover text from scans.** Reuse a usable PDF text layer or recognize text with the Windows OCR language packs. Correct reading order, reconnect paragraphs and split words, and remove repeated page headings and folios. Choose a physical PDF page range or an OCR start page.
 - **Customize EPUB.** Adjust paragraph cleanup, reader typography, whitespace, and image handling. The app can remove embedded fonts, repair cover information, and retain real diagrams and equations. An EPUB validated at this stage is the shared input for the other export formats.
 - **Export with modified Boko.** Write reflowable, unencrypted KFX locally. The bundled Rust source handles nested contents, EPUB body anchors, illustration destinations, and a readable opening. It reports unresolved links and preserves their visible text.
 - **Check the result.** Record malformed markup, invalid characters, missing resources, and broken links when found. Repair issues where the destination can be determined. For KFX, the app reads the output back to check the opening, contents destinations, selected source text, and explicitly marked MathML. A KFX that needs review is saved locally and skipped by automatic Kindle transfer.
@@ -33,6 +33,10 @@ The ZIP includes Python and the conversion tools. You can convert books offline 
 | Scanned or digital PDF, EPUB, unprotected MOBI/KF8, DOCX, TXT, Markdown, and local HTML | EPUB, KFX, AZW3, HTML, and Markdown |
 
 Batch image tools optimize supported KFX and AZW3 files. USB copy can send KFX or AZW3 to a compatible Kindle and EPUB to a KOReader folder. Kindle manages on-device search indexing after transfer.
+
+## Tables and charts in scanned PDFs
+
+PDF-to-EPUB and PDF-to-KFX automatically crop detected tables and charts with their captions, legends, axis labels, and adjoining source notes or footnotes. Surrounding prose stays searchable and reflows when you change the reader's font size. If Sōta Folio cannot establish a reliable crop for a detected table or figure, it keeps the full scanned page to preserve the graphic.
 
 ## Conversion settings
 

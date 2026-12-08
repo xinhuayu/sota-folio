@@ -8,7 +8,10 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from PIL import Image, ImageChops
 import pymupdf as fitz
-from sota_folio.pdf.converter import convert, page_artwork, page_lines
+from sota_folio.convert.kfx.writer import _run
+from sota_folio.convert.pipeline import convert_book
+from sota_folio.pdf.converter import convert, page_artwork, page_lines, scanned_artwork
+from sota_folio.pdf.illustrations import caption_kind, line_rect, scan_illustrations, source_notes
 from sota_folio.pdf.text import pdf_lines
 
 
@@ -34,6 +37,7 @@ def test_single_column_chart(root):
         page.draw_line((70, 310), (70, 180))
         page.draw_polyline([(70, 300), (150, 240), (240, 250), (310, 185)], color=(0, 0, 1), width=3)
         page.insert_text((70, 330), 'Figure 1. Example measurements.')
+        page.insert_text((70, 343), 'Source: original measurements.', fontsize=8)
         page.insert_text((70, 398), 'These results support the conclusion.')
         document.save(source)
     output = root / 'chart.epub'
@@ -41,6 +45,10 @@ def test_single_column_chart(root):
     [(caption, image)] = list(chapter_figures(output))
     assert caption == 'Figure 1. Example measurements.'
     assert any(b > 160 and r < 80 and g < 80 for r, g, b in image.get_flattened_data())
+    with ZipFile(output) as archive:
+        sections = [ET.fromstring(archive.read(n)) for n in archive.namelist() if re.search(r'/s\d+\.xhtml$', n)]
+        credit = next(c for s in sections for c in s.findall('.//{*}figcaption'))
+        assert 'Source: original measurements.' in ''.join(credit.itertext())
 
 
 def test_rotated_image_occurrence(root):
@@ -132,12 +140,105 @@ def test_cmyk_jpeg2000_image(root):
     assert raster.size == (rgb.width, rgb.height) and raster.tobytes() == rgb.samples
 
 
+def test_mixed_scan_illustrations(root):
+    """Retain graphic pixels, wrapped credits, and surrounding prose in both exports."""
+    source = root / "mixed raster.pdf"
+    before = "This paragraph before the table remains searchable and uses reader typography."
+    between = "This explanation between the two illustrations remains in reading order."
+    after = "This final explanation after the chart is ordinary resizable prose."
+    with fitz.open() as reference, fitz.open() as scanned:
+        p = reference.new_page(width=600, height=850)
+        p.insert_text((55, 49), "Findings", fontsize=17)
+        for y, text in [(94, before), (114, "The printed source presents the results of the survey."),
+                        (341, between), (361, "The measurements are compared in the following figure."),
+                        (687, after), (709, "A separate closing sentence ends the reading section.")]:
+            p.insert_text((55, y), text, fontsize=11)
+        p.insert_text((142, 151), "Table 1. Recorded values and interpretations.", fontsize=10)
+        for y in (162, 188, 260):
+            p.draw_line((63, y), (527, y), width=.8)
+        for y, a, b, c in [
+            (179, "Year", "Values", "Interpretation"),
+            (206, "2010", "16.5", "Counts for the largest population grouping"),
+            (226, "2015", "18.5", "Counts for an alternative population grouping"),
+            (248, "2020", "19.4", "Counts for the final reference population"),
+        ]:
+            for x, text in ((70, a), (158, b), (225, c)):
+                p.insert_text((x, y), text, fontsize=10)
+        p.insert_text((63, 275), "Source: original survey and archive", fontsize=8)
+        p.insert_text((63, 284), "Reference code 41, tables and statistics.", fontsize=8)
+        p.draw_line((106, 554), (405, 554), width=1)
+        p.draw_line((106, 554), (106, 412), width=1)
+        p.draw_polyline([(106, 547), (169, 516), (227, 497), (310, 460), (405, 426)], color=(0, 0, 1), width=2)
+        p.draw_rect(fitz.Rect(418, 451, 428, 458), fill=(0, .5, 0), color=None)
+        for xy, label in [((433, 458), "Total respondents"), ((117, 567), "1953"), ((380, 567), "2010")]:
+            p.insert_text(xy, label, fontsize=8)
+        p.insert_text((94, 492), "Count", fontsize=8, rotate=90)
+        p.insert_text((163, 590), "Figure 1. Change over time.", fontsize=10)
+        p.insert_text((105, 604), "Source: yearly archive and publication", fontsize=8)
+        p.insert_text((105, 614), "Dataset version 2018, series A.", fontsize=8)
+        recognized = list(pdf_lines(p))
+        page = scanned.new_page(width=p.rect.width, height=p.rect.height)
+        page.insert_image(page.rect, stream=p.get_pixmap(matrix=fitz.Matrix(1.7, 1.7)).tobytes("png"))
+        scanned.save(source)
+
+    config = {"ocr_language": "en-US", "chapters": [{"page": 1, "title": "Findings", "level": 1}]}
+    with fitz.open(source) as doc:
+        page = doc[0]
+        crops = scan_illustrations(page, recognized, scanned_artwork(page, recognized))
+        assert len(crops) == 2, crops
+        for start, crop in (("Reference code 41", crops[0]), ("Dataset version 2018", crops[1]),
+                            ("Count", crops[1]), ("Total respondents", crops[1])):
+            row = next(row for row in recognized if row["text"] == start or
+                       (start != "Count" and row["text"].startswith(start)))
+            assert line_rect(row) in crop.rect, (row["text"], crop)
+        assert not any(crop.rect.intersects(line_rect(row)) for crop in crops for row in recognized
+                       if row["text"] in (before, between, after))
+    for suffix in ("epub", "kfx"):
+        destination = root / f"mixed.{suffix}"
+        with patch("sota_folio.pdf.converter.local_ocr", return_value={1: recognized}):
+            report = convert_book(source, destination, config)
+        assert report["cropped_scan_illustrations"] == {1: 2}, report
+        assert report["skipped_scan_pages"] == [1]
+        if suffix == "kfx":
+            unpacked = root / "mixed-kfx.epub"
+            _run("convert", "--quiet", destination, unpacked)
+            destination = unpacked
+        with ZipFile(destination) as z:
+            bodies = [ET.fromstring(z.read(name)).find("{*}body") for name in z.namelist()
+                      if name.endswith(".xhtml")]
+            reading = next(body for body in bodies if body is not None and before in "".join(body.itertext()))
+            blocks = [(" ".join("".join(n.itertext()).split()), n.find(".//{*}img")) for n in reading]
+            pictures = [i for i, (_, im) in enumerate(blocks) if im is not None]
+            assert len(pictures) == 2, blocks
+            i, j, k = (next(i for i, (s, _) in enumerate(blocks) if phrase in s)
+                       for phrase in (before, between, after))
+            assert i < pictures[0] < j < pictures[1] < k
+            content = "".join(s for s, _ in blocks)
+            assert "largest population grouping" not in content and "Dataset version 2018" not in content
+            source_image = blocks[pictures[1]][1].get("src")
+            name = next(n for n in z.namelist() if n.endswith("/" + PurePosixPath(source_image).name))
+            with Image.open(BytesIO(z.read(name))) as image:
+                assert image.height < 640
+                assert any(g > r * 1.4 and g > b * 1.4 for r, g, b in image.convert("RGB").get_flattened_data())
+
+
 def main():
+ assert caption_kind("表 ll 一 3 1990 — 2017 年人类发展指数") == "table"
+ assert caption_kind("图5-3）。") is None
+ assert caption_kind("Table of Contents") is None
+ credit = dict(x=94, y=364, right=510, bottom=373, size=9,
+               text="资料来源： Survey office (2019).")
+ url = dict(credit, x=74, y=379.5, bottom=389.5, size=10,
+            text="Survey data at https ： / / example.org/archive/'")
+ tail = dict(credit, x=74, y=396, right=121, bottom=404.8, size=8.8,
+             text="Populat ion/.")
+ assert source_notes([credit, url, tail], fitz.Rect(60, 100, 510, 359)) == [credit, url, tail]
  with TemporaryDirectory() as tmp:
   test_single_column_chart(Path(tmp))
   test_rotated_image_occurrence(Path(tmp))
   test_chart_label_margins(Path(tmp))
   test_cmyk_jpeg2000_image(Path(tmp))
+  test_mixed_scan_illustrations(Path(tmp))
  with TemporaryDirectory() as tmp:
   root=Path(tmp);source=root/'text.pdf'
   with fitz.open() as d:

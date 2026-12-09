@@ -26,17 +26,61 @@ def _shell(request):
         helper = RUNTIME_DIR / 'kindle_usb.exe'
         if not helper.is_file():
             raise OSError('The Kindle USB helper is missing. Extract the complete portable package or rebuild it.')
-        process = subprocess.run(
-            [str(helper), str(request_path), str(response_path)],
-            capture_output=True, timeout=30 if request.get('action') == 'discover' else 660,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        started = datetime.now(timezone.utc).timestamp()
+        try:
+            process = subprocess.run(
+                [str(helper), str(request_path), str(response_path)],
+                capture_output=True, timeout=_helper_timeout(request),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            raise OSError(_timeout_message(request, started)) from None
         if not response_path.exists():
             raise OSError('Windows could not access the Kindle USB connection. Reconnect it and try again.')
         result = json.loads(response_path.read_text(encoding='utf-8-sig'))
         if process.returncode or result.get('error'):
             raise OSError(result.get('error', 'Kindle USB transfer failed.'))
         return result
+
+
+# Slow MTP links can move about 256 KB/s. A replacement reads the old book
+# several times (hashes and backup) and then uploads and hashes the new one,
+# so the limit scales with the book instead of stopping a long transfer midway.
+MTP_BYTES_PER_SECOND = 256 * 1024
+MTP_PASSES = 8
+
+
+def _helper_timeout(request):
+    if request.get('action') == 'discover':
+        return 30
+    try:
+        size = Path(request['source']).stat().st_size
+    except (KeyError, OSError):
+        size = 0
+    return 660 + MTP_PASSES * size // MTP_BYTES_PER_SECOND
+
+
+def _timeout_message(request, started):
+    message = 'The Kindle transfer did not finish in time. Check the book on the Kindle before retrying.'
+    backup_root = request.get('backup_folder')
+    if not request.get('replace_existing') or not backup_root:
+        return message
+    sessions = []
+    try:
+        for manifest in Path(backup_root).glob('*/Transfer.json'):
+            if manifest.stat().st_mtime >= started - 5:
+                sessions.append(manifest)
+    except OSError:
+        pass
+    if not sessions:
+        return message + ' The original Kindle book was not changed.'
+    manifest = max(sessions, key=lambda path: path.stat().st_mtime)
+    try:
+        status = json.loads(manifest.read_text(encoding='utf-8-sig')).get('status', 'unknown')
+    except (OSError, ValueError):
+        status = 'unknown'
+    return (f'{message} Replacement status: {status}. If the book is missing from the Kindle, '
+            f'copy the verified original back from {manifest.parent}.')
 
 
 def discover_kindles():

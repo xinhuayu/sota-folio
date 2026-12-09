@@ -61,25 +61,27 @@ def _prepare_index(archive, package_path, package, nav, ncx, read_navigation, re
             if path is not None:
                 node.set("src", _index_href(package_path, path, fragment))
     else:
-        levels = {}
-        labels = read_navigation(archive, nav, None, levels) if nav in archive.NameToInfo else {}
-        if not labels:
+        entries = read_navigation(archive, nav, None) if nav in archive.NameToInfo else []
+        if not entries:
             return {}
         tree = ET.Element("ncx", {"xmlns": "http://www.daisy.org/z3986/2005/ncx/", "version": "2005-1"})
         doc_title = ET.SubElement(tree, "docTitle")
         ET.SubElement(doc_title, "text").text = package.findtext("{*}metadata/{*}title") or "Contents"
         toc = ET.SubElement(tree, "navMap")
         points = {}
-        for number, ((target, fragment), label) in enumerate(labels.items(), 1):
-            if target is None or not label:
+        for number, entry in enumerate(entries, 1):
+            target, fragment = entry.target
+            if target is None or not entry.label:
                 continue
-            _, parent = levels.get((target, fragment), (0, None))
-            point = ET.SubElement(points.get(parent, toc), "navPoint", {
+            parent = entry.parent
+            while parent is not None and parent + 1 not in points:
+                parent = entries[parent].parent
+            point = ET.SubElement(points[parent + 1] if parent is not None else toc, "navPoint", {
                 "id": f"section-{number}", "playOrder": str(number)
             })
-            ET.SubElement(ET.SubElement(point, "navLabel"), "text").text = label
+            ET.SubElement(ET.SubElement(point, "navLabel"), "text").text = entry.label
             ET.SubElement(point, "content", {"src": _index_href(package_path, target, fragment)})
-            points[(target, fragment)] = point
+            points[number] = point
     manifest = package.find("{*}manifest")
     ident = "kfx-compatible-ncx"
     reserved = {member.get("id") for member in manifest}
@@ -132,7 +134,7 @@ def _prepare_epub(source, prepared):
                 output.writestr(copy(entry), data)
         for filename, data in replacements.items():
             output.writestr(filename, data)
-        labels = [" ".join(label.split()) for label in read_navigation(archive, nav, ncx).values() if label]
+        labels = [" ".join(entry.label.split()) for entry in read_navigation(archive, nav, ncx) if entry.label]
         return labels, navigation, source_samples, cover
 
 
@@ -237,7 +239,7 @@ def _retain_contents_anchors(source, destination, missing):
         ncx = resolved.get(spine.get("toc"))
         in_spine = {resolved.get(item.get("idref")) for item in spine}
         targets = {}
-        for (chapter, anchor), label in read_navigation(archive, nav, ncx).items():
+        for (chapter, anchor), label, _, _ in read_navigation(archive, nav, ncx):
             if chapter in in_spine and label and " ".join(label.split()) in missing:
                 targets.setdefault(chapter, set()).add(anchor)
 

@@ -716,6 +716,47 @@ def set_decision(report, finding_id, approved, allow_uncertain=False):
     finding['manual_confirmation'] = bool(approved and finding['verdict'] != 'supported')
     write_report(report)
 
+XML_PROLOG = re.compile(r'\A(?:\ufeff)?(?:\s|<\?xml[^>]*\?>|<!DOCTYPE[^>]*>|<!--.*?-->)*', re.S)
+
+
+def serialize_document(original, edited_tree, replacements):
+    """Write an edited chapter without rewriting the rest of its markup.
+
+    Each approved text change is first spliced into the original bytes, so the
+    DOCTYPE, comments, entities and namespace prefixes stay as they were. The
+    splice is used only when every change occurs exactly once and the result
+    parses to exactly the edited tree; otherwise the tree is serialized with
+    the chapter's own namespace prefixes and original prolog.
+    """
+    expected = ET.tostring(edited_tree)
+    try:
+        text = original.decode('utf-8')
+    except UnicodeDecodeError:
+        text = None
+    if text is not None:
+        spliced = text
+        for before, after in replacements:
+            needle = html.escape(before, quote=False)
+            if spliced.count(needle) != 1:
+                break
+            spliced = spliced.replace(needle, html.escape(after, quote=False))
+        else:
+            try:
+                if ET.tostring(ET.fromstring(spliced.encode('utf-8'))) == expected:
+                    return spliced.encode('utf-8')
+            except ET.ParseError:
+                pass
+    source = original.decode('utf-8', errors='replace')
+    for prefix, uri in re.findall(r'xmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*["\']([^"\']+)["\']', source):
+        try:
+            ET.register_namespace(prefix, uri)
+        except ValueError:
+            pass
+    prolog = XML_PROLOG.match(source).group().lstrip('\ufeff')
+    prolog = re.sub(r'<\?xml[^>]*\?>', '', prolog).strip()
+    body = ET.tostring(edited_tree, encoding='unicode')
+    return ('<?xml version="1.0" encoding="utf-8"?>\n' + (prolog + '\n' if prolog else '') + body).encode('utf-8')
+
 
 def save_reviewed_copy(report, destination):
     from sota_folio.files import staged_book
@@ -755,9 +796,11 @@ def save_reviewed_copy(report, destination):
     for _, owner, attr, start, end, after in sorted(edits, key=lambda e: (id(e[1]), e[2], -e[3])):
         value = getattr(owner, attr)
         setattr(owner, attr, value[:start] + after + value[end:])
-    changed_docs = {e[0] for e in edits}
-    for name in changed_docs:
-        files[name] = ET.tostring(trees[name], encoding='utf-8', xml_declaration=True)
+    for name in {e[0] for e in edits}:
+        files[name] = serialize_document(files[name], trees[name], [
+            (f['before'], f['after']) for f in report['findings']
+            if f.get('decision') == 'approved' and block_map[f['block_id']]['document'] == name
+        ])
     with staged_book(dest, False, []) as temporary:
         with ZipFile(temporary, 'w', compression=ZIP_DEFLATED) as archive:
             archive.writestr('mimetype', files.pop('mimetype'), compress_type=0)

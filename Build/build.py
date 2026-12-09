@@ -27,7 +27,7 @@ TESTS = (
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",
     "test_document_pipeline", "test_epub_jpeg", "test_kfx_linked_images",
     "test_kindle_navigation", "test_ai_integrity", "test_ai_recovery", "test_runtime_security",
-    "test_package_layout",
+    "test_package_layout", "test_content_regressions",
 )
 ARCHIVES = (
     "pymupdf-1.28.2.tar.gz", "mupdf-1.28.2-source.tar.gz", "KindleUnpack.zip",

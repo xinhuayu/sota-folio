@@ -96,7 +96,7 @@ def check_roundtrip(kfx, work):
         package_path = ET.fromstring(z.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
         package = ET.fromstring(z.read(package_path))
         _, _, _, nav, ncx = book_parts(package_path, package)
-        targets = {label: (path, anchor) for (path, anchor), label in read_navigation(z, nav, ncx).items()}
+        targets = {label: (path, anchor) for (path, anchor), label, _, _ in read_navigation(z, nav, ncx)}
         path, anchor = targets["Introduction"]
         text, _, _, identifiers = chapter_state(read_xhtml(z.read(path)))
         assert "This chapter begins" in text and anchor in identifiers

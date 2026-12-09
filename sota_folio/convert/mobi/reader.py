@@ -17,6 +17,20 @@ def _local(root,href):
     if not path.is_relative_to(root.resolve()):raise ValueError('Unsafe MOBI resource path.')
     return path
 
+def _decode_markup(data):
+    """Decode KindleUnpack HTML in the codepage its meta tag declares."""
+    import codecs
+    if data.startswith(b'\xef\xbb\xbf'):return data[3:].decode('utf-8')
+    declared=re.search(rb'<meta[^>]+charset=["\']?([A-Za-z0-9_.:-]+)',data[:4096],re.I)
+    encoding='utf-8'
+    if declared:
+        try:encoding=codecs.lookup(declared.group(1).decode('ascii')).name
+        except LookupError:pass
+    try:return data.decode(encoding)
+    except UnicodeDecodeError:
+        if encoding=='utf-8':return data.decode('cp1252')
+        raise ValueError(f'This MOBI text is not valid {encoding}.') from None
+
 def _legacy_epub(folder,dest):
     import html5lib
     opfs=list(folder.glob('*.opf'))
@@ -35,7 +49,7 @@ def _legacy_epub(folder,dest):
         href=path.relative_to(folder.resolve()).as_posix();item['href']=href
         data=path.read_bytes()
         if key in order or item.get('media-type') in {'text/html','application/xhtml+xml','text/x-oeb1-document'}:
-            markup=data.decode('utf-8',errors='strict')
+            markup=_decode_markup(data)
             markup=re.sub(r'<mbp:pagebreak\b[^>]*?/?>','<div style="page-break-after:always"></div>',markup,flags=re.I)
             tree=html5lib.parse(markup,treebuilder='etree',namespaceHTMLElements=True)
             for parent in tree.iter():

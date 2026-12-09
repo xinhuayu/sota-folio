@@ -4,6 +4,7 @@ import html
 import posixpath
 import re
 import xml.etree.ElementTree as ET
+from typing import NamedTuple, Optional
 from collections import namedtuple
 from io import BytesIO
 from urllib.parse import unquote, urlsplit
@@ -109,9 +110,8 @@ def convert_epub(src, dest, fallback_title=None, optimize_images=True, text_comp
             (key for key, item in items.items() if "nav" in item.get("properties", "").split()),
             None,
         )
-        levels = {}
         nav = paths.get(nav_id)
-        labels = read_navigation(archive, nav, paths.get(spine.get("toc")), levels)
+        entries = read_navigation(archive, nav, paths.get(spine.get("toc")))
         # EPUB navigation can sit outside the reading order. Kindle still
         # needs an actual contents document for its Go To menu.
         if nav and nav not in chapters:
@@ -124,7 +124,7 @@ def convert_epub(src, dest, fallback_title=None, optimize_images=True, text_comp
         if nav:
             guide_targets["toc"] = (nav, "")
         document = Chapters(archive, chapters, images)
-        text, chunks, toc = document.build(labels, title, levels)
+        text, chunks, toc = document.build(entries, title)
         guides = []
         for kind, (path, anchor) in guide_targets.items():
             if path in document.indices:
@@ -135,34 +135,46 @@ def convert_epub(src, dest, fallback_title=None, optimize_images=True, text_comp
         write_kf8(dest, text, chunks, toc, document.flows, images, title, author, language, guides, text_compression=text_compression)
 
 
-def read_navigation(archive, nav, ncx, levels=None):
-    labels = {}
-    if levels is None:
-        levels = {}
+class NavEntry(NamedTuple):
+    """One contents entry. parent is the index of the parent entry or None.
+
+    Entries are kept in contents order as a list, so a part and its first
+    chapter can share one destination without either being lost.
+    """
+    target: tuple
+    label: str
+    depth: int
+    parent: Optional[int]
+
+
+def read_navigation(archive, nav, ncx):
+    entries = []
+
+    def add(target, label, depth, parent):
+        entries.append(NavEntry(target, label or "", depth, parent))
+        return len(entries) - 1
 
     def navigation_list(ordered_list, depth=0, parent=None):
         for item in ordered_list.findall("{*}li"):
             link = item.find("{*}a[@href]")
             if link is None:
                 link = item.find(".//{*}a[@href]")
-            target = parent
+            index = parent
             if link is not None:
-                target = resource(nav, link.get("href"))
-                labels[target] = "".join(link.itertext()).strip()
-                levels[target] = (depth, parent)
+                index = add(resource(nav, link.get("href")),
+                            "".join(link.itertext()).strip(), depth, parent)
             child_list = item.find("{*}ol")
             if child_list is not None:
-                navigation_list(child_list, depth + 1, target)
+                navigation_list(child_list, depth + 1, index)
 
     def ncx_point(point, depth=0, parent=None):
         content = point.find("{*}content")
-        target = parent
+        index = parent
         if content is not None and content.get("src"):
-            target = resource(ncx, content.get("src"))
-            labels[target] = point.findtext("{*}navLabel/{*}text")
-            levels[target] = (depth, parent)
+            index = add(resource(ncx, content.get("src")),
+                        point.findtext("{*}navLabel/{*}text"), depth, parent)
         for child in point.findall("{*}navPoint"):
-            ncx_point(child, depth + 1, target)
+            ncx_point(child, depth + 1, index)
 
     if nav:
         tree = read_xhtml(archive.read(nav))
@@ -173,14 +185,13 @@ def read_navigation(archive, nav, ncx, levels=None):
                     navigation_list(ordered_list)
                 else:
                     for link in node.iterfind(".//{*}a[@href]"):
-                        target = resource(nav, link.get("href"))
-                        labels[target] = "".join(link.itertext()).strip()
-                        levels[target] = (0, None)
-    if not labels and ncx:
+                        add(resource(nav, link.get("href")),
+                            "".join(link.itertext()).strip(), 0, None)
+    if not entries and ncx:
         tree = ET.fromstring(archive.read(ncx))
         for point in tree.findall("{*}navMap/{*}navPoint"):
             ncx_point(point)
-    return labels
+    return entries
 
 
 class ImageRecords:
@@ -426,10 +437,9 @@ class Chapters:
         label = head.findtext("{*}title") or ""
         return data[:start], fragment, data[end:], anchors, label
 
-    def build(self, labels, title, levels=None):
+    def build(self, entries, title):
         chapters = [self.chapter(path, index) for index, path in enumerate(self.paths)]
         self.anchors = [chapter[3] for chapter in chapters]
-        levels = levels or {}
 
         def link(match):
             index, anchor = self.links[int(match[2])]
@@ -448,22 +458,29 @@ class Chapters:
             parts.extend((skeleton, fragment))
             offset += len(skeleton) + len(fragment)
 
-        if not labels:
-            labels = {(path, ""): chapter[4] or (title if index == 0 else f"Section {index + 1}")
-                      for index, (path, chapter) in enumerate(zip(self.paths, chapters))}
-        for (path, anchor), label in labels.items():
-            if path in self.indices and label:
+        if not entries:
+            entries = [NavEntry((path, ""), chapter[4] or (title if index == 0 else f"Section {index + 1}"), 0, None)
+                       for index, (path, chapter) in enumerate(zip(self.paths, chapters))]
+        kept = {}
+        for number, entry in enumerate(entries):
+            path, anchor = entry.target
+            if path in self.indices and entry.label:
                 index = self.indices[path]
                 position = chapters[index][3].get(anchor, 0)
-                depth, parent = levels.get((path, anchor), (0, None))
-                toc.append(dict(label=label, offset=byte_offsets[index] + position,
-                                fragment=index, position=position, length=0,
-                                depth=depth, target=(path, anchor), parent_target=parent))
+                # Attach to the nearest ancestor that is itself in the contents.
+                parent = entry.parent
+                while parent is not None and parent not in kept:
+                    parent = entries[parent].parent
+                kept[number] = dict(label=entry.label, offset=byte_offsets[index] + position,
+                                    fragment=index, position=position, length=0,
+                                    depth=entry.depth, entry=number, parent_entry=parent)
+                toc.append(kept[number])
+        # A stable sort keeps a part ahead of a chapter at the same position.
         toc.sort(key=lambda entry: entry["offset"])
-        toc_indices = {entry["target"]: index for index, entry in enumerate(toc)}
+        toc_indices = {entry["entry"]: index for index, entry in enumerate(toc)}
         for index, entry in enumerate(toc):
-            parent_index = toc_indices.get(entry["parent_target"])
-            if parent_index is not None:
+            parent_index = toc_indices.get(entry["parent_entry"])
+            if parent_index is not None and parent_index < index:
                 entry["parent"] = parent_index
                 parent = toc[parent_index]
                 parent.setdefault("first_child", index)

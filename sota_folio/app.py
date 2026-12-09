@@ -130,7 +130,8 @@ def main():
     pdf_clean_background = tk.BooleanVar(value=True)
     pdf_force_ocr = tk.BooleanVar(value=False)
     pdf_skip_blank = tk.BooleanVar(value=True)
-    replace_kindle = tk.BooleanVar(value=True)
+    # Replacing deletes the device copy before uploading, so it is opt-in.
+    replace_kindle = tk.BooleanVar(value=False)
     downloads = Path.home() / "Downloads"
     legacy_backup_folder = downloads / "Ebook Converter Kindle backups"
     backup_folder = legacy_backup_folder if legacy_backup_folder.is_dir() else downloads / "Sota Folio Kindle backups"
@@ -559,8 +560,9 @@ def main():
         if not sources:
             choose_books()
         if sources:
+            # Copy to the Kindle for this run only; a later "Convert and save"
+            # does not inherit the copy step or a device replacement.
             output_format.set(DEFAULT_KINDLE_FORMAT)
-            copy_after_conversion.set(True)
             update_options()
             start_conversion(copy_to_device=True)
 

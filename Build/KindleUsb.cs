@@ -54,7 +54,7 @@ class KindleUsb {
  static string Prop(Values values,uint pid){var key=new Key("ef6b490d-5cd8-437a-affc-da8b60ee4a3c",pid);string text;try{values.GetString(ref key,out text);return text;}catch{return null;}}
  static Dictionary<string,string> Children(string parent){
   if(cache.ContainsKey(parent))return cache[parent];
-  var result=new Dictionary<string,string>(StringComparer.Ordinal); ObjectIds enumerator;
+  var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase); ObjectIds enumerator;
   content.EnumObjects(0,parent,IntPtr.Zero,out enumerator);
   try {while(true){var ids=new string[64];uint fetched;enumerator.Next(64,ids,out fetched);if(fetched==0)break;
    for(int i=0;i<fetched;i++){Values values;properties.GetValues(ids[i],nameKeys,out values);try{string name=Prop(values,12)??Prop(values,4);if(name!=null)result[name]=ids[i];}finally{Marshal.ReleaseComObject(values);}}

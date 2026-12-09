@@ -53,11 +53,16 @@ def export_epub(source,destination,*,asset_stem=None):
   return href
  root=ET.Element('{'+XHTML+'}html');head=ET.SubElement(root,'{'+XHTML+'}head');ET.SubElement(head,'{'+XHTML+'}meta',{'charset':'utf-8'});ET.SubElement(head,'{'+XHTML+'}title').text=title;ET.SubElement(head,'{'+XHTML+'}meta',{'name':'author','content':author});ET.SubElement(head,'{'+XHTML+'}style').text=READER_CSS;out=ET.SubElement(root,'{'+XHTML+'}body')
  for name,data in files.items():
-  if name.endswith('.css'):
+  # Markdown output carries no stylesheet, so its CSS resources are not copied.
+  if name.endswith('.css') and not markdown:
    css=data.decode('utf-8-sig')
    def css_image(match):
     url=match[1].strip(' \"\'')
-    if url.startswith('#'):return match[0]
+    # Fragments, data URLs and remote URLs already work outside the EPUB.
+    if url.startswith(('#','//')) or urlsplit(url).scheme:return match[0]
+    if reference(name,url) not in files:
+     warnings.append('A stylesheet resource is missing and was left unchanged: '+url)
+     return match[0]
     return 'url("'+image_url(name,url)+'")'
    css=re.sub(r'url\(([^)]+)\)',css_image,css)
    ET.SubElement(head,'{'+XHTML+'}style').text=css
@@ -70,6 +75,10 @@ def export_epub(source,destination,*,asset_stem=None):
    ident=n.get('id') or n.get('name')
    if ident:n.set('id',mapping[base][ident]);n.attrib.pop('name',None)
    if tag(n)=='img' and n.get('src'):n.set('src',image_url(base,n.get('src')))
+   if tag(n)=='image':
+    # SVG pictures, such as the usual cover wrapper, link with (xlink:)href.
+    for key in ('{http://www.w3.org/1999/xlink}href','href'):
+     if n.get(key) and not urlsplit(n.get(key)).scheme:n.set(key,image_url(base,n.get(key)))
    if tag(n)=='a' and n.get('href'):n.set('href',target(base,n.get('href')))
   section.text=body.text
   for n in list(body):section.append(n)

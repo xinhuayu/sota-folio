@@ -31,7 +31,12 @@ from .scanner import (
     ocr_candidate, readable_scan_line, scan_background, scan_sized_region,
     scan_table_rotation, usable_scan_text,
 )
-from .text import join_text, normalize, pdf_lines
+from .text import book_vocabulary, join_text, normalize, pdf_lines
+
+# A bare number in the page margin is a folio. Roman folios are lowercase
+# front-matter numbers below 400; uppercase "IV" alone is usually a heading,
+# and words such as "mild" or "civil" are not valid numerals.
+FOLIO = re.compile(r"\d+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
 
 BIBLIOGRAPHY = {"参考文献", "參考文獻", "references", "bibliography", "selectedbibliography"}
 ARTICLE_HEADINGS = BIBLIOGRAPHY | {"abstract"}
@@ -674,7 +679,7 @@ def page_lines(page, cfg):
         text, y = line["text"], line["y"]
         if not text or not top <= y <= bottom:
             continue
-        if re.fullmatch(r"(?:\d+|[ivxlcdmIVXLCDM]{1,8})", text) and (y < height * 0.08 or y > height * 0.88):
+        if FOLIO.fullmatch(text) and (y < height * 0.08 or y > height * 0.88):
             continue
         if not any(re.search(p, text) for p in drop_patterns):
             lines.append(line)
@@ -1510,6 +1515,11 @@ def write_pdf_epub(src, output, cfg):
         headings, divider_pages, bookmark_repairs = find_headings(
             doc, cfg, pages, warnings
         )
+        # Words seen in the book decide whether a line-end hyphen is a break
+        # inside one word or part of a compound such as "twenty-five".
+        vocabulary = book_vocabulary(
+            line["text"] for p in sorted(pages) for line in page_lines(doc[p - 1], cfg)
+        ) if english else None
         headings_by_page = defaultdict(list)
         for h in headings:
             headings_by_page[h["page"]].append(h)
@@ -1708,7 +1718,7 @@ def write_pdf_epub(src, output, cfg):
                     nearby = [l for l in lines if id(l) not in consumed]
                     caption = artwork_caption(nearby, rect)
                     for line in caption:
-                        text = join_text(text, line["text"], english)
+                        text = join_text(text, line["text"], english, vocabulary)
                     consumed.update(id(l) for l in caption)
                     if caption or cells is not None:
                         context = fitz.Rect(rect)
@@ -1994,7 +2004,7 @@ def write_pdf_epub(src, output, cfg):
                         or re.match(r"^\[\d+\]", text)
                     ):
                         flush()
-                    pending = join_text(pending, text, english)
+                    pending = join_text(pending, text, english, vocabulary)
                     pending_pages.add(p)
                     previous = dict(
                         value,

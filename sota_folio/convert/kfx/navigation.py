@@ -386,7 +386,7 @@ def verify_navigation(roundtrip, details, source_samples, *,
         else:
             problems.append("The KFX writer did not emit a start-reading location.")
         bad = []
-        for (path, fragment), title in read_navigation(archive, nav, ncx).items():
+        for (path, fragment), title, _, _ in read_navigation(archive, nav, ncx):
             if path is None:
                 continue
             state = documents.get(path)

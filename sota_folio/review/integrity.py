@@ -21,6 +21,7 @@ import uuid
 import urllib.request
 import urllib.error
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 API_URL = 'https://api.openai.com/v1/responses'
 DEFAULT_MODEL = 'gpt-5-mini'
@@ -716,7 +717,33 @@ def set_decision(report, finding_id, approved, allow_uncertain=False):
     finding['manual_confirmation'] = bool(approved and finding['verdict'] != 'supported')
     write_report(report)
 
-XML_PROLOG = re.compile(r'\A(?:\ufeff)?(?:\s|<\?xml[^>]*\?>|<!DOCTYPE[^>]*>|<!--.*?-->)*', re.S)
+def _xml_prolog(original):
+    """Find the root start using XML parsing, including any internal DTD subset."""
+    parser = expat.ParserCreate()
+    root_start = None
+    encoding = 'utf-8-sig'
+    if original.startswith((b'\xff\xfe', b'\xfe\xff')):
+        encoding = 'utf-16'
+    elif original.startswith(b'<\x00'):
+        encoding = 'utf-16-le'
+    elif original.startswith(b'\x00<'):
+        encoding = 'utf-16-be'
+
+    def declaration(version, declared_encoding, standalone):
+        nonlocal encoding
+        if declared_encoding:
+            encoding = declared_encoding
+
+    def start_element(name, attributes):
+        nonlocal root_start
+        root_start = parser.CurrentByteIndex
+        parser.StartElementHandler = None
+
+    parser.XmlDeclHandler = declaration
+    parser.StartElementHandler = start_element
+    parser.Parse(original, True)
+    prefix = original[:root_start].decode(encoding).lstrip('\ufeff')
+    return re.sub(r'\A<\?xml\s+.*?\?>', '', prefix, count=1, flags=re.S).strip()
 
 
 def serialize_document(original, edited_tree, replacements):
@@ -752,8 +779,7 @@ def serialize_document(original, edited_tree, replacements):
             ET.register_namespace(prefix, uri)
         except ValueError:
             pass
-    prolog = XML_PROLOG.match(source).group().lstrip('\ufeff')
-    prolog = re.sub(r'<\?xml[^>]*\?>', '', prolog).strip()
+    prolog = _xml_prolog(original)
     body = ET.tostring(edited_tree, encoding='unicode')
     return ('<?xml version="1.0" encoding="utf-8"?>\n' + (prolog + '\n' if prolog else '') + body).encode('utf-8')
 

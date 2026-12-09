@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -19,26 +20,31 @@ KINDLE_FORMATS = frozenset({'.kfx', '.azw3', '.epub'})
 def _shell(request):
     if os.name != 'nt':
         raise OSError('Kindle USB transfer requires Windows.')
+    request = dict(request)
+    if request.get('action') == 'copy' and request.get('replace_existing'):
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+        request['transfer_id'] = f'{stamp}-{uuid4().hex}'
     with tempfile.TemporaryDirectory(prefix='kindle-transfer-') as temporary:
-        request_path = Path(temporary) / 'request.json'
-        response_path = Path(temporary) / 'response.json'
+        work = Path(temporary)
+        request_path, response_path = work / 'request.json', work / 'response.json'
         request_path.write_text(json.dumps(request), encoding='utf-8')
         helper = RUNTIME_DIR / 'kindle_usb.exe'
         if not helper.is_file():
             raise OSError('The Kindle USB helper is missing. Extract the complete portable package or rebuild it.')
-        started = datetime.now(timezone.utc).timestamp()
-        try:
-            process = subprocess.run(
-                [str(helper), str(request_path), str(response_path)],
-                capture_output=True, timeout=_helper_timeout(request),
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        except subprocess.TimeoutExpired:
-            raise OSError(_timeout_message(request, started)) from None
+        with subprocess.Popen(
+            [str(helper), str(request_path), str(response_path)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as process:
+            try:
+                exit_code = _wait_helper(process, request, work / 'existing-size.txt')
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise OSError(_timeout_message(request)) from None
         if not response_path.exists():
             raise OSError('Windows could not access the Kindle USB connection. Reconnect it and try again.')
         result = json.loads(response_path.read_text(encoding='utf-8-sig'))
-        if process.returncode or result.get('error'):
+        if exit_code or result.get('error'):
             raise OSError(result.get('error', 'Kindle USB transfer failed.'))
         return result
 
@@ -50,37 +56,51 @@ MTP_BYTES_PER_SECOND = 256 * 1024
 MTP_PASSES = 8
 
 
-def _helper_timeout(request):
+def _helper_timeout(request, existing_size=0):
     if request.get('action') == 'discover':
         return 30
     try:
         size = Path(request['source']).stat().st_size
     except (KeyError, OSError):
         size = 0
-    return 660 + MTP_PASSES * size // MTP_BYTES_PER_SECOND
+    return 660 + MTP_PASSES * (size + existing_size) // MTP_BYTES_PER_SECOND
 
 
-def _timeout_message(request, started):
+def _wait_helper(process, request, existing_size_path):
+    timeout = _helper_timeout(request)
+    started = monotonic()
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # WPD supplies the old size once it locates the replacement target.
+        # Keep the same process running when the initial estimate was too short.
+        try:
+            old_size = int(existing_size_path.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            old_size = 0
+        budget = _helper_timeout(request, old_size)
+        remaining = budget - (monotonic() - started)
+        if budget <= timeout or remaining <= 0:
+            raise
+        return process.wait(timeout=remaining)
+
+
+def _timeout_message(request):
     message = 'The Kindle transfer did not finish in time. Check the book on the Kindle before retrying.'
-    backup_root = request.get('backup_folder')
-    if not request.get('replace_existing') or not backup_root:
+    backup_root, transfer_id = request.get('backup_folder'), request.get('transfer_id')
+    if not request.get('replace_existing') or not (backup_root and transfer_id):
         return message
-    sessions = []
+    session = Path(backup_root) / transfer_id
     try:
-        for manifest in Path(backup_root).glob('*/Transfer.json'):
-            if manifest.stat().st_mtime >= started - 5:
-                sessions.append(manifest)
-    except OSError:
-        pass
-    if not sessions:
-        return message + ' The original Kindle book was not changed.'
-    manifest = max(sessions, key=lambda path: path.stat().st_mtime)
-    try:
-        status = json.loads(manifest.read_text(encoding='utf-8-sig')).get('status', 'unknown')
-    except (OSError, ValueError):
-        status = 'unknown'
+        record = json.loads(_io_path(session / 'Transfer.json').read_text(encoding='utf-8-sig'))
+        status = record['status']
+        backup = session / request['name']
+        if record['target'] != request['name'] or not _io_path(backup).is_file():
+            return message
+    except (OSError, ValueError, TypeError, KeyError):
+        return message
     return (f'{message} Replacement status: {status}. If the book is missing from the Kindle, '
-            f'copy the verified original back from {manifest.parent}.')
+            f'copy the verified original back from {backup}.')
 
 
 def discover_kindles():

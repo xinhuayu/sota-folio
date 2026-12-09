@@ -78,7 +78,10 @@ def export_epub(source,destination,*,asset_stem=None):
    if tag(n)=='image':
     # SVG pictures, such as the usual cover wrapper, link with (xlink:)href.
     for key in ('{http://www.w3.org/1999/xlink}href','href'):
-     if n.get(key) and not urlsplit(n.get(key)).scheme:n.set(key,image_url(base,n.get(key)))
+     href=n.get(key)
+     if href:
+      url=urlsplit(href)
+      if url.path and not (url.scheme or url.netloc):n.set(key,image_url(base,href))
    if tag(n)=='a' and n.get('href'):n.set('href',target(base,n.get('href')))
   section.text=body.text
   for n in list(body):section.append(n)

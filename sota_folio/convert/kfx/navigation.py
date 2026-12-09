@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from sota_folio.convert.epub.repair import COVER_LABELS, MISSING_SECTION_ID, OPF, XHTML
-from sota_folio.convert.azw3.writer import read_navigation, read_xhtml, resource
+from sota_folio.convert.azw3.writer import navigation_label, read_navigation, read_xhtml, resource
 
 
 EPUB_TYPE = "{http://www.idpf.org/2007/ops}type"
@@ -200,9 +200,16 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
         index = ET.fromstring(data)
         indexes = [(ncx, index)]
     toc = []
+    updated = set()
     if nav_tree is not None:
         for node in nav_tree.findall(".//{*}nav"):
             if "toc" in node.get(EPUB_TYPE, "").split():
+                for item in node.findall(".//{*}li"):
+                    group, link = navigation_label(item, nav)
+                    if link is not None and group is not link and label(group):
+                        group.tag = f"{{{XHTML}}}a"
+                        group.set("href", link.get("href"))
+                        updated.add(nav)
                 toc.extend((nav, link, "href", label(link)) for link in node.findall(".//{*}a[@href]"))
     for filename, index in indexes:
         for point in index.findall(".//{*}navPoint"):
@@ -224,7 +231,6 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
                 headings[fold(title)].add((path, heading.get("id", "")))
                 titles[path].append((title, heading.get("id", "")))
     repairs = 0
-    updated = set()
     for filename, node, attr, title in toc:
         target, fragment = resource(filename, node.get(attr))
         if target is None:

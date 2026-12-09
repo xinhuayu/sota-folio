@@ -6,10 +6,13 @@ from statistics import median
 import pymupdf as fitz
 
 
-# Word starts that form hyphenated compounds rather than line-break fragments.
-COMPOUND_HEADS = frozenset(
-    "self half quasi twenty thirty forty fifty sixty seventy eighty ninety".split()
-)
+# Preserve confirmed compound spellings even when the book only prints them
+# across a line break. Recognize whole words so selfish and twentyfold still join.
+HYPHENATED_COMPOUNDS = frozenset((
+    "half-hearted half-life self-aware self-conscious self-contained self-control "
+    "self-employed self-esteem self-evident self-interest self-reliant").split())
+TENS = frozenset("twenty thirty forty fifty sixty seventy eighty ninety".split())
+UNITS = frozenset("one two three four five six seven eight nine".split())
 WORD = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
 
 
@@ -26,9 +29,8 @@ def join_text(left, right, english=False, vocabulary=None):
         if left.endswith(("¬", "\u00ad")) and right[0].isalpha():
             return left[:-1] + right
         # A lowercase continuation after a line-ending alphabetic fragment is
-        # usually a typesetting hyphen. Keep the hyphen when the book spells
-        # the compound with one, or the head is a compound start such as
-        # "twenty-" or "self-". Preserve dashes before capitals/numbers.
+        # usually a typesetting hyphen. Preserve it when the book or a known
+        # spelling confirms the whole compound.
         head = re.search(r"([A-Za-z]{2,})-$", left)
         tail = re.match(r"[a-z]+", right)
         if head and tail:
@@ -38,7 +40,7 @@ def join_text(left, right, english=False, vocabulary=None):
                     return left[:-1] + right
                 if f"{head}-{tail}" in vocabulary:
                     return left + right
-            if head in COMPOUND_HEADS:
+            if f"{head}-{tail}" in HYPHENATED_COMPOUNDS or (head in TENS and tail in UNITS):
                 return left + right
             return left[:-1] + right
         return left + ("" if left.endswith("-") else " ") + right

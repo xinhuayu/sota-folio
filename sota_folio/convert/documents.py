@@ -21,10 +21,15 @@ def decode_text(data):
         import chardet
         match=chardet.detect(data)
         if not match.get('encoding') or match.get('confidence',0)<0.5:raise ValueError('Text encoding is uncertain. Save the source as UTF-8 and try again.')
-        encoding=match['encoding'].lower()
-        encoding={'gb2312':'gb18030','gbk':'gb18030','big5':'big5hkscs','ascii':'cp1252'}.get(encoding,encoding)
-        try:return data.decode(encoding,errors='strict')
-        except (UnicodeDecodeError,LookupError):raise ValueError('Text encoding is uncertain. Save the source as UTF-8 and try again.') from None
+        encoding = match['encoding'].lower()
+        fallbacks = {'big5': 'big5hkscs', 'gb2312': 'gb18030', 'gbk': 'gb18030'}
+        for codec in (encoding, fallbacks.get(encoding)):
+            if codec is not None:
+                try:
+                    return data.decode(codec)
+                except (UnicodeDecodeError, LookupError):
+                    continue
+        raise ValueError('Text encoding is uncertain. Save the source as UTF-8 and try again.') from None
 
 class Assets:
     def __init__(self,root=None):self.files={};self.items=[];self.known={};self.root=Path(root).resolve() if root else None

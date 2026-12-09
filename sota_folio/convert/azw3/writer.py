@@ -147,6 +147,27 @@ class NavEntry(NamedTuple):
     parent: Optional[int]
 
 
+def navigation_label(item, path):
+    """Return an item's own label and the link that supplies its destination."""
+    link = item.find("{*}a[@href]")
+    if link is None:
+        link = next(
+            (wrapped for child in item if tag_name(child) not in {"ol", "ul"}
+             if (wrapped := child.find(".//{*}a[@href]")) is not None),
+            None,
+        )
+    if link is not None:
+        return link, link
+
+    label = item.find("{*}span")
+    children = item.find("{*}ol")
+    if label is not None and children is not None:
+        # Kindle's indexes require a destination for a named group.
+        link = next((child for child in children.iterfind(".//{*}a[@href]")
+                     if resource(path, child.get("href"))[0] is not None), None)
+    return label, link
+
+
 def read_navigation(archive, nav, ncx):
     entries = []
 
@@ -156,16 +177,15 @@ def read_navigation(archive, nav, ncx):
 
     def navigation_list(ordered_list, depth=0, parent=None):
         for item in ordered_list.findall("{*}li"):
-            link = item.find("{*}a[@href]")
-            if link is None:
-                link = item.find(".//{*}a[@href]")
+            child_list = item.find("{*}ol")
+            label, link = navigation_label(item, nav)
             index = parent
             if link is not None:
-                index = add(resource(nav, link.get("href")),
-                            "".join(link.itertext()).strip(), depth, parent)
-            child_list = item.find("{*}ol")
+                title = "".join(label.itertext()).strip()
+                if title:
+                    index = add(resource(nav, link.get("href")), title, depth, parent)
             if child_list is not None:
-                navigation_list(child_list, depth + 1, index)
+                navigation_list(child_list, depth + int(index != parent), index)
 
     def ncx_point(point, depth=0, parent=None):
         content = point.find("{*}content")

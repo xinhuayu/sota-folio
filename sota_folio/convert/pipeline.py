@@ -111,6 +111,7 @@ def _convert_book(src,dest,cfg,force,report):
    try:shutil.move(str(staged_export),str(output))
    finally:staged_export.unlink(missing_ok=True)
    report['assets_folder']=exported.get('assets_folder')
+   report['warnings'].extend(exported.get('warnings', []))
    report['validation']={'status':'passed','format':dest.suffix.lower(),'check':'exported from a validated EPUB'}
   cover=report.get('validation',{}).get('cover')
   if dest.suffix.lower() in {'.azw3','.kfx'} and cover and (cover['action']!='kept' or cover.get('pages_repaired')):

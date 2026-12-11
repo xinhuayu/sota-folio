@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_ROOT = "Sota Folio"
 ZIP_NAME = "sota-folio-windows-x64.zip"
 APP_FILES = (
-    "Open Sota Folio.cmd", "Build Sota Folio.cmd", "README.md", "LICENSE",
+    "Open Sota Folio.cmd", "Open Sota Folio Reader.cmd", "Build Sota Folio.cmd", "README.md", "LICENSE",
     "Build/build.py", "Build/KindleUsb.cs",
     "Build/Prepare-Windows.ps1", "Build/Build-Windows.ps1", "Build/make_release.py",
     "requirements.txt", "docs/DEVELOPMENT.md", "docs/AI_REVIEW.md", "docs/RELEASING.md",
@@ -27,7 +27,7 @@ TESTS = (
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",
     "test_document_pipeline", "test_epub_jpeg", "test_kfx_linked_images",
     "test_kindle_navigation", "test_ai_integrity", "test_ai_recovery", "test_runtime_security",
-    "test_package_layout", "test_content_regressions",
+    "test_package_layout", "test_content_regressions", "test_browser_reader",
 )
 ARCHIVES = (
     "pymupdf-1.28.2.tar.gz", "mupdf-1.28.2-source.tar.gz", "KindleUnpack.zip",
@@ -103,7 +103,7 @@ def build_zip():
                     raise ValueError(f"ZIP integrity check failed: {corrupt}")
                 archive.extractall(unpacked)
             release = Path(unpacked) / PACKAGE_ROOT
-            for test in ("test_runtime_security", "test_package_layout"):
+            for test in ("test_runtime_security", "test_package_layout", "test_browser_reader"):
                 subprocess.run([str(release / "runtime" / "python.exe"), "-B", "-X", "utf8",
                                 "-m", f"Build.{test}"], cwd=release, check=True)
         destination = output / ZIP_NAME

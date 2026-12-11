@@ -7,6 +7,12 @@ KindleUnpack. GPL-3.0. Source is in sota_folio/convert/mobi/_mobi and its
 license is in this folder.
 Copyright and attribution are retained in the source.
 
+Foliate JS is MIT-licensed. The reader includes the needed modules from commit
+78914aef4466eb960965702401634c2cb348e9b1 with local changes to disable active
+book content. Upstream is https://github.com/johnfactotum/foliate-js
+The license and the notices for zip.js 2.8.22 (BSD-3-Clause) and fflate 0.8.2
+(MIT) are in sota_folio/reader/web/foliate.
+
 Parts of the KF8 record encoding and PalmDOC codec are adapted from
 Convertext 0.4.0. See sota_folio/convert/azw3/_kf8/LICENSE.
 

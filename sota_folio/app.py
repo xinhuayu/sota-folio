@@ -13,6 +13,7 @@ from PIL import Image, ImageTk
 
 from sota_folio.filenames import available_output, book_filename, folder_filename_limit, pinyin_title
 from sota_folio.paths import LOGO_PATH
+from sota_folio.reader.server import BrowserReader, EXTENSIONS as READER_FORMATS
 
 APP_NAME = "Sōta Folio"
 
@@ -48,6 +49,7 @@ def main():
 
     root = tk.Tk()
     root.title(APP_NAME)
+    reader = BrowserReader()
     try:
         with Image.open(LOGO_PATH) as source:
             logo = source.convert("RGBA")
@@ -356,9 +358,31 @@ def main():
                     f"{src}\n{result_line}\n{conversion_summary(report)}\n\n",
                 )
         details.configure(state="disabled")
-        ttk.Button(window, text="Close", command=window.destroy).grid(
-            row=2, column=0, pady=8
-        )
+        buttons = ttk.Frame(window, padding=8)
+        buttons.grid(row=2, column=0)
+        previews = [Path(report["output"]) for _, report, _ in outcomes
+                    if report and not report.get("skipped") and report.get("output")
+                    and Path(report["output"]).suffix.lower() in READER_FORMATS]
+        if previews:
+            ttk.Button(buttons, text="Preview in browser…", command=lambda: preview_output(previews, window)).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text="Close", command=window.destroy).pack(side="left")
+
+    def open_reader(path=None, parent=None):
+        try:
+            reader.open(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Browser reader", str(error), parent=parent or root)
+
+    def preview_output(previews, parent):
+        if len(previews) == 1:
+            open_reader(previews[0], parent)
+        else:
+            path = filedialog.askopenfilename(
+                parent=parent, title="Choose a saved book to preview", initialdir=previews[0].parent,
+                initialfile=previews[0].name, filetypes=[("Ebooks", "*.epub *.azw3 *.kfx")],
+            )
+            if path:
+                open_reader(path, parent)
 
     def check_result(inputs, activity):
         nonlocal busy
@@ -433,6 +457,9 @@ def main():
             )
             return
         status.set(f"Saved {Path(report['output']).name}")
+        if Path(report["output"]).suffix.lower() in READER_FORMATS:
+            show_batch_results(outcomes, f"{Path(report['output']).suffix[1:].upper()} saved")
+            return
         messagebox.showinfo(
             f"{Path(report['output']).suffix[1:].upper()} saved",
             report["output"] + "\n\n" + conversion_summary(report),
@@ -1002,6 +1029,7 @@ def main():
                 "Books are processing", "Wait for the current batch to finish.", parent=root
             )
         else:
+            reader.close()
             root.destroy()
 
     def stop_batch():
@@ -1019,6 +1047,7 @@ def main():
             "PDF conversion compresses images without losing detail. It replaces a scan "
             "with readable text when possible and crops detected artwork or unreadable "
             "areas. Turn on Keep full-page scans alongside text to keep the full scans.\n\n"
+            "Tools → Open browser reader opens local EPUB, AZW3 and unencrypted KFX. Preview in browser is also available after saving a book. Use Contents, Pages or Search to inspect it.\n\n"
             "Tools → Compress KFX images saves only smaller copies of KFX created by this app. Choose lossless or high-quality JPEG. Contents, text and image dimensions are preserved.\n\n"
             "Tools → Compress AZW3 images makes smaller copies of existing, DRM-free "
             "AZW3 books. The results show the space saved for each book.\n\n"
@@ -1104,6 +1133,8 @@ def main():
     settings_menu.add_cascade(label="AZW3 text compression", menu=compression_menu)
     menu_bar.add_cascade(label="Settings", menu=settings_menu)
     tools_menu = tk.Menu(menu_bar, tearoff=False)
+    tools_menu.add_command(label="Open browser reader…", command=open_reader)
+    tools_menu.add_separator()
     kfx_tools = tk.Menu(tools_menu, tearoff=False)
     kfx_tools.add_command(label="Lossless compression…", command=start_kfx_compression)
     kfx_tools.add_command(label="High-quality JPEG compression…", command=lambda: start_kfx_compression(high_quality=True))

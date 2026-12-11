@@ -15,6 +15,19 @@ TENS = frozenset("twenty thirty forty fifty sixty seventy eighty ninety".split()
 UNITS = frozenset("one two three four five six seven eight nine".split())
 WORD = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
 
+# PDF symbol fonts often move their byte codes into U+F000–U+F0FF.
+# These Wingdings list markers have portable equivalents. Apply the mapping
+# only to Wingdings; the same private codes mean different things in other fonts.
+WINGDINGS_MARKERS = {
+    "\uf099": "•",  # Decorative bud used as a list bullet.
+    "\uf0a7": "▪",  # Small solid square.
+    "\uf0d8": "▸",  # Right-facing arrowhead.
+}
+LIST_MARKERS = frozenset(WINGDINGS_MARKERS.values())
+WINGDINGS_TRANSLATION = str.maketrans(WINGDINGS_MARKERS)
+FONT_SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
+SCALA_SPACE = re.compile(r"scala(?:sans)?lf-(?:regular|bold|italic|bolditalic)\Z")
+
 
 def book_vocabulary(texts):
     """Lowercase words and hyphenated compounds that appear within lines."""
@@ -58,9 +71,38 @@ def normalize(text):
     return re.sub(r"\s+", "", text)
 
 
-def pdf_lines(page):
+def pdf_author(value):
+    """Clean a repeated copy of a final name in extracted PDF metadata."""
+    name = value.strip()
+    duplicate = re.fullmatch(r"(.+\s)([A-Z][a-z]{2,})\2", name)
+    return duplicate.group(1) + duplicate.group(2) if duplicate else name
+
+
+def _span_text(spans):
+    parts = []
+    replacements = spacing = comparisons = 0
+    for span in spans:
+        text = span["text"]
+        font = FONT_SUBSET_PREFIX.sub("", span.get("font", "")).casefold()
+        if font in {"wingdings", "wingdings-regular"}:
+            replacements += sum(char in WINGDINGS_MARKERS for char in text)
+            text = text.translate(WINGDINGS_TRANSLATION)
+        if "⁜" in text and SCALA_SPACE.fullmatch(font):
+            spacing += text.count("⁜")
+            text = text.replace("⁜", " ")
+        if text.strip() == "v" and font == "scala-boldexpert":
+            text = text.replace("v", "≥")
+            comparisons += 1
+        parts.append(text)
+    text = "".join(parts).strip().replace("\uf02d", "–")
+    if replacements and text[:1] in LIST_MARKERS and len(text) > 1:
+        text = f"{text[0]} {text[1:].lstrip()}"
+    return text, replacements, spacing + comparisons
+
+
+def pdf_lines(page, clip=None):
     blocks = page.get_text(
-        "dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+        "dict", clip=clip, flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
     )["blocks"]
     for block in blocks:
         if block["type"] != 0:
@@ -68,7 +110,12 @@ def pdf_lines(page):
         for line in block["lines"]:
             spans = line["spans"]
             x, y, right, bottom = line["bbox"]
-            text = "".join(s["text"] for s in spans).strip().replace("\uf02d", "–")
+            text, replacements, font_repairs = _span_text(spans)
             size = max((s["size"] for s in spans), default=12)
-            yield dict(text=text, x=x, y=y, right=right, bottom=bottom, size=size,
+            row = dict(text=text, x=x, y=y, right=right, bottom=bottom, size=size,
                        order_y=median(span.get("origin", (x, y))[1] for span in spans))
+            if replacements:
+                row["wingdings_markers_replaced"] = replacements
+            if font_repairs:
+                row["pdf_font_codes_repaired"] = font_repairs
+            yield row

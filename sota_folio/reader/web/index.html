@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en" data-theme="paper">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sōta Folio Reader</title>
+    <link rel="stylesheet" href="reader.css">
+    <script type="module" nonce="{{NONCE}}" src="reader.js"></script>
+</head>
+<body>
+    <header class="toolbar">
+        <div class="brand"><span class="mark" aria-hidden="true">▤</span> Sōta Folio</div>
+        <div id="book-title" class="book-title"></div>
+        <div class="actions">
+            <button id="contents-button" aria-controls="drawer" aria-expanded="false" disabled>Contents</button>
+            <button id="pages-button" aria-controls="drawer" aria-expanded="false" disabled>Pages</button>
+            <button id="search-button" aria-controls="drawer" aria-expanded="false" disabled>Search</button>
+            <button id="settings-button" aria-label="Reading settings" title="Reading settings">Aa</button>
+            <button id="open-button" class="primary">Open book</button>
+            <input id="book-file" type="file" accept=".epub,.azw3,.kfx" hidden>
+        </div>
+    </header>
+
+    <main id="workspace">
+        <aside id="drawer" hidden aria-label="Book navigation">
+            <header class="drawer-header">
+                <h2 id="drawer-title">Contents</h2>
+                <button id="drawer-close" aria-label="Close sidebar">✕</button>
+            </header>
+            <nav id="toc" aria-label="Table of contents"></nav>
+            <div id="pages-panel" hidden>
+                <form id="jump-form">
+                    <label for="jump-percent">Go to reading position</label>
+                    <input id="jump-percent" aria-label="Reading position in percent" type="number" min="0" max="100" step="1" required> %
+                    <button type="submit">Go</button>
+                </form>
+                <nav id="page-list" aria-label="Print page links"></nav>
+            </div>
+            <div id="search-panel" hidden>
+                <form id="search-form" role="search">
+                    <input id="query" type="search" aria-label="Search this book" placeholder="Find words in this book" required>
+                    <button type="submit">Find</button>
+                </form>
+                <p id="search-status" role="status"></p>
+                <ul id="matches"></ul>
+            </div>
+        </aside>
+        <section class="reading-area" aria-label="Book preview">
+            <p id="status" role="status" hidden></p>
+            <div id="empty">
+                <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 9h13c4 0 6 2 6 5 0-3 2-5 6-5h13v28H30c-4 0-6 1-6 4 0-3-2-4-6-4H5zM24 14v27"/></svg>
+                <h1>Open a book</h1>
+                <p>Drop an EPUB, AZW3, or KFX here.</p>
+                <button id="empty-open" class="primary">Choose a file</button>
+                <p class="local">Reads on this computer</p>
+            </div>
+            <div id="reader"></div>
+        </section>
+    </main>
+
+    <footer id="pagination" hidden>
+        <button id="previous" aria-label="Previous page">← <span>Previous</span></button>
+        <div class="progress"><progress id="progress" value="0" max="100" aria-label="Reading progress"></progress><output id="percent">0%</output></div>
+        <button id="next" aria-label="Next page"><span>Next</span> →</button>
+    </footer>
+
+    <dialog id="settings">
+        <form method="dialog">
+            <header class="drawer-header"><h2>Reading settings</h2><button aria-label="Close settings">✕</button></header>
+        </form>
+        <label for="font-family">Typeface</label>
+        <select id="font-family">
+            <option value="book">Book typeface</option>
+            <option value="serif">Serif</option>
+            <option value="sans-serif">Sans serif</option>
+            <option value="local" disabled>Local font</option>
+        </select>
+        <label class="font-picker">Load a local font <input id="font-file" type="file" accept=".ttf,.otf,.woff,.woff2"></label>
+        <label for="font-size">Text size <output for="font-size" id="size-label">20 px</output></label>
+        <input id="font-size" type="range" min="13" max="38" step="1" value="20">
+        <label for="line-spacing">Line spacing <output for="line-spacing" id="spacing-label">1.55</output></label>
+        <input id="line-spacing" type="range" min="1.2" max="2.3" step=".05" value="1.55">
+        <label for="theme">Page color</label>
+        <select id="theme"><option value="paper">Paper</option><option value="light">White</option><option value="dark">Dark</option></select>
+    </dialog>
+</body>
+</html>

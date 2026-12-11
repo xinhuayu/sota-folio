@@ -31,7 +31,8 @@ from .scanner import (
     ocr_candidate, readable_scan_line, scan_background, scan_sized_region,
     scan_table_rotation, usable_scan_text,
 )
-from .text import book_vocabulary, join_text, normalize, pdf_lines
+from .text import LIST_MARKERS, book_vocabulary, join_text, normalize, pdf_author, pdf_lines
+from .vector import decision_trees, fraction_crops, segments, stacked_fractions
 
 # A bare number in the page margin is a folio. Roman folios are lowercase
 # front-matter numbers below 400; uppercase "IV" alone is usually a heading,
@@ -235,6 +236,13 @@ def simple_table_cells(page, table, rect):
         normalize(page.get_text(clip=rect))
     ):
         return None
+    if any(row.get("wingdings_markers_replaced") or row.get("pdf_font_codes_repaired")
+           for row in pdf_lines(page, clip=rect)):
+        for grid_row, values in zip(table.rows, cells):
+            for index, box in enumerate(grid_row.cells):
+                content = list(pdf_lines(page, clip=fitz.Rect(box)))
+                if any(row.get("wingdings_markers_replaced") or row.get("pdf_font_codes_repaired") for row in content):
+                    values[index] = "\n".join(row["text"] for row in content)
     return cells
 
 
@@ -533,6 +541,8 @@ def page_artwork(page, cfg, lines):
     drawings = page.get_drawings()
     if not drawings:
         return regions
+    strokes = list(segments(drawings))
+    fractions = stacked_fractions(page, strokes)
     # Filled text backgrounds can look like table rows to the detector.
     rules_only = [
         drawing
@@ -563,13 +573,21 @@ def page_artwork(page, cfg, lines):
                     0, min(rect.x1, rule.x1) - max(rect.x0, rule.x0)
                 )
         bottom_rules = [y for y, width in rules.items() if width >= rect.width * 0.85]
-        if bottom_rules:
+        if bottom_rules and not any(
+            rect.y1 + 2 < line["y"] < min(bottom_rules)
+            and line["x"] < rect.x1 and line["right"] > rect.x0
+            and (prose_line(line, page.rect.width) or caption_kind(line["text"]))
+            for line in lines
+        ):
             rect.y1 = min(bottom_rules) + 2
+        else:
+            bottom_rules = []
         if not any(
             (rect & old).get_area() >= rect.get_area() * 0.7 for old, _ in regions
         ):
             rect &= page.rect
-            cells = None if bottom_rules else simple_table_cells(page, table, rect)
+            cells = None if bottom_rules or any((box & rect).get_area() >= box.get_area() * .65
+                                                 for box in fractions) else simple_table_cells(page, table, rect)
             regions.append((rect, cells))
 
     # A substantial drawing near a figure caption is likely a vector chart or diagram.
@@ -591,12 +609,33 @@ def page_artwork(page, cfg, lines):
             caption = nearby_figure_caption(rect, captions) if cells is None else None
             if caption:
                 regions[index] = chart_crop(rect, caption, text, clusters, page.rect), None
+
+    def already_rendered(box):
+        return any((box & old).get_area() >= box.get_area() * .65 for old, _ in regions)
+
+    for tree in decision_trees(page.rect, lines, strokes):
+        if already_rendered(tree):
+            continue
+        # Endpoint labels and node circles can extend past the line segments.
+        envelope = tree + (-16, -12, 6, 10)
+        for fraction in fractions:
+            if fraction in envelope:
+                tree |= fraction
+        for drawing in drawings:
+            box = drawing["rect"]
+            if 4 <= box.width <= 20 and 4 <= box.height <= 20 and box in envelope and box.x0 < tree.x0:
+                tree |= box
+        regions.append(((tree + (-2, -2, 2, 2)) & page.rect, None))
+    retained_fractions = [box for box in fractions if not already_rendered(box)]
+    for crop in fraction_crops(page.rect, lines, retained_fractions):
+        if not already_rendered(crop):
+            regions.append((crop, None))
     return regions
 
 
 def artwork_caption(lines, rect):
     for i, line in enumerate(lines):
-        if not re.match(r"^(?:图|圖|表|Figure|Fig\.|Table)\s*\d", line["text"], re.I):
+        if not caption_kind(line["text"]):
             continue
         if line["x"] >= rect.x1 or line["right"] <= rect.x0:
             continue
@@ -736,7 +775,14 @@ def page_lines(page, cfg):
                 and abs(line["y"] - last["y"]) < min(line["size"], last["size"]) * 0.36
                 and -2 <= line["x"] - last["right"] < line["size"] * 2.5
             ):
-                last["text"] = join_text(last["text"], line["text"])
+                if last.get("wingdings_markers_replaced") and last["text"] in LIST_MARKERS:
+                    last["text"] += " " + line["text"]
+                else:
+                    last["text"] = join_text(last["text"], line["text"])
+                if count := line.get("wingdings_markers_replaced"):
+                    last["wingdings_markers_replaced"] = last.get("wingdings_markers_replaced", 0) + count
+                if count := line.get("pdf_font_codes_repaired"):
+                    last["pdf_font_codes_repaired"] = last.get("pdf_font_codes_repaired", 0) + count
                 last["right"] = line["right"]
                 last["bottom"] = max(last["bottom"], line["bottom"])
             else:
@@ -1400,7 +1446,7 @@ def write_pdf_epub(src, output, cfg):
     )
     warnings, sections, assets, nav = [], [], {}, []
     pending, previous, current = "", None, None
-    paragraph_count = character_count = 0
+    paragraph_count = character_count = wingdings_markers = font_codes = 0
     pending_blocks = []
     pending_pages = set()
     source_page_records = {}
@@ -1637,6 +1683,7 @@ def write_pdf_epub(src, output, cfg):
             lines = prepared_lines.pop(p) if p in prepared_lines else page_lines(page, cfg)
             if p in layout_image_pages:
                 lines = []
+            font_codes += sum(line.get("pdf_font_codes_repaired", 0) for line in lines)
             source_lines = [
                 dict({key: row[key] for key in ('x', 'y', 'right', 'bottom') if key in row},
                      text=clean_xml_text(row['text']))
@@ -1745,8 +1792,7 @@ def write_pdf_epub(src, output, cfg):
                 consumed.update(
                     id(l)
                     for l in lines
-                    if rect.x0 <= (l["x"] + l["right"]) / 2 <= rect.x1
-                    and rect.y0 <= (l["y"] + l["bottom"]) / 2 <= rect.y1
+                    if line_rect(l) in (rect + (-1.5, -2, 1.5, 2))
                 )
                 add_artwork(rect, asset, cells=cells)
             for i, illustration in enumerate(prepared_illustrations.pop(p, ())):
@@ -1950,6 +1996,8 @@ def write_pdf_epub(src, output, cfg):
                 else:
                     text = value["text"]
                     character_count += len(text)
+                    markers = value.get("wingdings_markers_replaced", 0)
+                    wingdings_markers += markers
                     if value.get("note"):
                         pending_blocks.append(
                             f'<p class="note" data-source-pages="{p}">{html.escape(text)}</p>'
@@ -2002,6 +2050,7 @@ def write_pdf_epub(src, output, cfg):
                         or gap > paragraph_gap
                         or transition
                         or re.match(r"^\[\d+\]", text)
+                        or (markers and text[:1] in LIST_MARKERS)
                     ):
                         flush()
                     pending = join_text(pending, text, english, vocabulary)
@@ -2025,7 +2074,9 @@ def write_pdf_epub(src, output, cfg):
         title = (
             cfg.get("title") or (doc.metadata.get("title") or "").strip() or src.stem
         )
-        author = (cfg.get("author") or doc.metadata.get("author") or "").strip() or "Unknown"
+        source_author = (doc.metadata.get("author") or "").strip()
+        author = cfg.get("author", "").strip() or pdf_author(source_author) or "Unknown"
+        author_repaired = bool(source_author and not cfg.get("author", "").strip() and author != source_author)
         first_page = doc[start_page - 1]
         scale = min(2.5, 1000 / max(first_page.rect.width, first_page.rect.height))
         cover = optimize_image(
@@ -2110,6 +2161,15 @@ def write_pdf_epub(src, output, cfg):
     validation = validate_epub(output)
     if repairs:
         warnings.append(f"Replaced {repairs['invalid_xml_characters_replaced']} invalid XML character(s) with U+FFFD.")
+    if wingdings_markers:
+        repairs["wingdings_markers_replaced"] = wingdings_markers
+        warnings.append(f"Replaced {wingdings_markers} Wingdings list marker(s) with standard Unicode symbols.")
+    if font_codes:
+        repairs["pdf_font_codes_repaired"] = font_codes
+        warnings.append(f"Repaired {font_codes} font-specific space or comparison character(s) in the PDF text layer.")
+    if author_repaired:
+        repairs["repeated_pdf_author_removed"] = 1
+        warnings.append("Removed a concatenated repeat at the end of the PDF author name.")
     return {
         "source": str(src),
         "start_page": start_page,

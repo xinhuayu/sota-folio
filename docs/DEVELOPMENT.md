@@ -37,6 +37,7 @@ The first command opens the multi-format conversion help. The second opens the P
 | [sota_folio/pdf](../sota_folio/pdf) | PDF conversion, scan detection, OCR, illustration cropping, and PDF watermark cleanup |
 | [sota_folio/kindle](../sota_folio/kindle) | Kindle USB transfer and cover thumbnails |
 | [sota_folio/review](../sota_folio/review) | Optional AI review, review UI, and key storage |
+| [sota_folio/reader](../sota_folio/reader) | Loopback browser reader, bundled rendering assets, and local reading positions |
 | [Source/boko](../Source/boko) | Modified Rust KFX writer |
 | [Build](../Build) | Build scripts, Windows USB helper source, and regression checks |
 

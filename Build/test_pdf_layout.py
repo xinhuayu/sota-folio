@@ -222,6 +222,141 @@ def test_mixed_scan_illustrations(root):
                 assert any(g > r * 1.4 and g > b * 1.4 for r, g, b in image.convert("RGB").get_flattened_data())
 
 
+def test_pdf_wingdings_markers(root):
+    def marker_pdf(path, font_name):
+        with fitz.open() as doc:
+            page = doc.new_page(width=420, height=450)
+            page.insert_text((70, 70), "A short introduction before the list.", fontname="tiro")
+            for y, code, sentence in [
+                (90, "A", "The first item."), (105, "B", "The second item."),
+                (120, "C", "The third item."),
+            ]:
+                page.insert_text((70, y), code, fontname="helv")
+                page.insert_text((88, y), sentence, fontname="tiro")
+            ref = next(row[0] for row in page.get_fonts() if row[3] == "Helvetica")
+            unicode_map = doc.get_new_xref()
+            doc.update_object(unicode_map, "<<>>")
+            doc.update_stream(unicode_map, b"""/CIDInit /ProcSet findresource begin
+12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Test def /CMapType 2 def
+1 begincodespacerange <00> <FF> endcodespacerange
+3 beginbfchar <41> <F099> <42> <F0A7> <43> <F0D8> endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end""")
+            doc.xref_set_key(ref, "ToUnicode", f"{unicode_map} 0 R")
+            doc.xref_set_key(ref, "BaseFont", f"/ABCDEF+{font_name}")
+            doc.save(path)
+
+    source = root / "legacy-markers.pdf"
+    marker_pdf(source, "Wingdings-Regular")
+    original = source.read_bytes()
+    config = {"ocr": "off", "ocr_language": "en-US",
+              "chapters": [{"page": 1, "title": "List markers", "level": 1}]}
+    labels = ["• The first item.", "▪ The second item.", "▸ The third item."]
+    for extension in ("epub", "kfx"):
+        output = root / f"legacy-markers.{extension}"
+        result = convert_book(source, output, config)
+        assert result["cleanup"]["wingdings_markers_replaced"] == 3
+        assert result["validation"]["status"] == "passed", result["validation"]
+        if extension == "kfx":
+            extracted = root / "legacy-markers-roundtrip.epub"
+            _run("convert", "--quiet", output, extracted)
+            output = extracted
+        with ZipFile(output) as archive:
+            paragraphs = ["".join(node.itertext()).strip()
+                          for path in archive.namelist() if path.endswith(".xhtml")
+                          for node in ET.fromstring(archive.read(path)).findall(".//{*}p")]
+        assert all(label in paragraphs for label in labels), paragraphs
+        assert not any(re.search(r"[\ue000-\uf8ff]", text) for text in paragraphs)
+    assert source.read_bytes() == original
+    negative = root / "other-font.pdf"
+    marker_pdf(negative, "Other-Symbol")
+    with fitz.open(negative) as doc:
+        rows = list(pdf_lines(doc[0]))
+        assert all(any(char in row["text"] for row in rows) for char in "\uf099\uf0a7\uf0d8")
+        assert not any("wingdings_markers_replaced" in row for row in rows)
+
+
+def test_adjacent_tables_and_prose(root):
+    source = root / 'table separation.pdf'
+    editorial = 'This sentence explains why the next data table should be read carefully.'
+    with fitz.open() as doc:
+        page = doc.new_page(width=480, height=600)
+        page.insert_text((50, 62), 'First comparison', fontsize=14)
+        for y in (98, 207):
+            for x in (50, 192, 330):
+                page.draw_line((x, y), (x, y + 50), width=.7)
+            for row in (y, y + 25, y + 50):
+                page.draw_line((50, row), (330, row), width=.7)
+            for i, label in enumerate(('Group', 'Value', 'Sample', str(y))):
+                page.insert_text((65 + (i % 2) * 140, y + 16 + i // 2 * 25), label, fontsize=11)
+        page.insert_text((50, 174), editorial, fontsize=11)
+        page.insert_text((50, 195), 'Table B – Comparison', fontsize=11)
+        doc.save(source)
+    with fitz.open(source) as doc:
+        page = doc[0]
+        lines = page_lines(page, {})
+        matching = next(line_rect(row) for row in lines if row['text'] == editorial)
+        tables = page_artwork(page, {}, lines)
+        assert len(tables) == 2
+        assert all(not box.intersects(matching) for box, _ in tables)
+        assert all(cells is not None for _, cells in tables)
+    output = root / 'table separation.epub'
+    convert_book(source, output, {'ocr': 'off', 'ocr_language': 'en-US'})
+    with ZipFile(output) as archive:
+        texts = '\n'.join(''.join(ET.fromstring(archive.read(name)).itertext())
+                          for name in archive.namelist() if name.endswith('.xhtml'))
+        assert texts.count(editorial) == 1
+
+
+def test_vector_tree_and_fraction(root):
+    source = root / 'visual math.pdf'
+    first = 'Keep this explanatory text above the branching figure searchable.'
+    last = 'Keep the following conclusion as a regular paragraph.'
+    with fitz.open() as doc:
+        doc.set_metadata({'author': 'Casey RiveraRivera'})
+        page = doc.new_page(width=480, height=620)
+        page.insert_text((50, 70), first, fontsize=11)
+        for end in ((113, 112), (113, 193)):
+            page.draw_line((82, 152), end)
+            page.draw_line(end, (175, end[1]))
+        page.draw_circle((76, 152), 6)
+        page.insert_text((189, 115), 'Gain $90', fontsize=10)
+        page.insert_text((189, 196), 'Loss $30', fontsize=10)
+        page.insert_text((50, 289), 'Compute the quotient:', fontsize=12)
+        page.insert_text((54, 335), 'Twice', fontsize=12)
+        page.insert_text((103, 327), '3', fontsize=8)
+        page.draw_line((102, 330), (109, 330), width=.5)
+        page.insert_text((103, 339), '8', fontsize=8)
+        page.insert_text((119, 335), '= 0.75.', fontsize=12)
+        page.insert_text((50, 391), last, fontsize=11)
+        doc.save(source)
+    with fitz.open(source) as doc:
+        page = doc[0]
+        regions = page_artwork(page, {}, page_lines(page, {}))
+        assert [(rect.y0 < 300, cells) for rect, cells in regions] == [(True, None), (False, None)]
+        tree, fraction = [rect for rect, _ in regions]
+        assert fitz.Rect(70, 112, 225, 193) in tree
+        assert fitz.Rect(102, 321, 109, 339) in fraction
+        assert tree.y0 > 82 and fraction.y1 < 370
+    for extension in ('epub', 'kfx'):
+        output = root / f'visual math.{extension}'
+        result = convert_book(source, output, {'ocr': 'off', 'ocr_language': 'en-US'})
+        assert result['cleanup']['repeated_pdf_author_removed'] == 1
+        if extension == 'kfx':
+            extracted = root / 'visual math reading copy.epub'
+            _run('convert', '--quiet', output, extracted)
+            output = extracted
+        with ZipFile(output) as z:
+            path = ET.fromstring(z.read('META-INF/container.xml')).find('.//{*}rootfile').get('full-path')
+            assert ET.fromstring(z.read(path)).findtext('.//{*}creator') == 'Casey Rivera'
+            bodies = [ET.fromstring(z.read(name)).find('{*}body') for name in z.namelist() if name.endswith('.xhtml')]
+            text = ' '.join(' '.join(''.join(body.itertext()) for body in bodies).split())
+            assert first in text and last in text
+            assert 'Gain $90' not in text and 'Loss $30' not in text
+            assert sum(len(body.findall('.//{*}img')) for body in bodies) >= 3
+
+
 def main():
  assert caption_kind("表 ll 一 3 1990 — 2017 年人类发展指数") == "table"
  assert caption_kind("图5-3）。") is None
@@ -239,6 +374,9 @@ def main():
   test_chart_label_margins(Path(tmp))
   test_cmyk_jpeg2000_image(Path(tmp))
   test_mixed_scan_illustrations(Path(tmp))
+  test_pdf_wingdings_markers(Path(tmp))
+  test_adjacent_tables_and_prose(Path(tmp))
+  test_vector_tree_and_fraction(Path(tmp))
  with TemporaryDirectory() as tmp:
   root=Path(tmp);source=root/'text.pdf'
   with fitz.open() as d:

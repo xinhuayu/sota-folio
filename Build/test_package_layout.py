@@ -1,11 +1,12 @@
 """Check the moved modules and the paths used to launch native tools."""
 
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pymupdf
 from PIL import Image
@@ -46,12 +47,13 @@ def main():
         assert helper.is_file() and helper.samefile(RUNTIME_DIR / "kindle_usb.exe")
         assert json.loads(Path(command[1]).read_text(encoding="utf-8")) == {"action": "discover"}
         Path(command[2]).write_text('{"devices": []}', encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0)
+        return nullcontext(Mock(wait=Mock(return_value=0)))
 
-    with patch.object(transfer.subprocess, "run", side_effect=fake_usb):
+    with patch.object(transfer.subprocess, "Popen", side_effect=fake_usb):
         assert transfer._shell({"action": "discover"}) == {"devices": []}
 
-    for module, expected in (("sota_folio.convert", "input output"), ("sota_folio.pdf", "{inspect,convert,validate}")):
+    for module, expected in (("sota_folio.convert", "input output"), ("sota_folio.pdf", "{inspect,convert,validate}"),
+                             ("sota_folio.reader", "without launching the converter")):
         result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", module, "--help"],
                                 cwd=RUNTIME_DIR.parent, capture_output=True, text=True, check=True)
         assert expected in result.stdout

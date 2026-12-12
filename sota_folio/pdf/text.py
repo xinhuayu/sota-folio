@@ -29,6 +29,9 @@ FONT_SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 SCALA_SPACE = re.compile(r"scala(?:sans)?lf-(?:regular|bold|italic|bolditalic)\Z")
 
 
+SIMSUN_CODES = str.maketrans({"\ue82d":"㭎", "\ue837":"䌷", "\ue844":"䜣", "\ue796":"⋮"})
+
+
 def book_vocabulary(texts):
     """Lowercase words and hyphenated compounds that appear within lines."""
     words = set()
@@ -73,7 +76,9 @@ def normalize(text):
 
 def pdf_author(value):
     """Clean a repeated copy of a final name in extracted PDF metadata."""
-    name = value.strip()
+    name = re.sub(r"^(?:https?://)?(?:[\w-]+\.)+(?:cc|com|org|net|cn)(?:/\S*)?(?:\s+|$)", "", value.strip(), flags=re.I)
+    name = re.sub(r"^\[(?:美|英|日|德|法|俄|加|澳)(?:国)?\]\s*(?=[\u3400-\u9fff])", "", name)
+    name = name.replace("﹒", "·")
     duplicate = re.fullmatch(r"(.+\s)([A-Z][a-z]{2,})\2", name)
     return duplicate.group(1) + duplicate.group(2) if duplicate else name
 
@@ -84,6 +89,10 @@ def _span_text(spans):
     for span in spans:
         text = span["text"]
         font = FONT_SUBSET_PREFIX.sub("", span.get("font", "")).casefold()
+        if font in {"simsun", "nsimsun", "宋体"}:
+            if any(chr(c) in text for c in SIMSUN_CODES):
+                spacing += sum(text.count(chr(c)) for c in SIMSUN_CODES)
+                text = text.translate(SIMSUN_CODES)
         if font in {"wingdings", "wingdings-regular"}:
             replacements += sum(char in WINGDINGS_MARKERS for char in text)
             text = text.translate(WINGDINGS_TRANSLATION)
@@ -95,6 +104,10 @@ def _span_text(spans):
             comparisons += 1
         parts.append(text)
     text = "".join(parts).strip().replace("\uf02d", "–")
+    if "\ue011" in text and any(s["text"] == "\ue011" and
+            FONT_SUBSET_PREFIX.sub("", s.get("font", "")).casefold() == "segoeuisymbol" for s in spans):
+        text, count = re.subn(r"(?<=\d)\ue011(?=[е-яЕ-Я])", "-", text)
+        spacing += count
     if replacements and text[:1] in LIST_MARKERS and len(text) > 1:
         text = f"{text[0]} {text[1:].lstrip()}"
     return text, replacements, spacing + comparisons
@@ -114,6 +127,8 @@ def pdf_lines(page, clip=None):
             size = max((s["size"] for s in spans), default=12)
             row = dict(text=text, x=x, y=y, right=right, bottom=bottom, size=size,
                        order_y=median(span.get("origin", (x, y))[1] for span in spans))
+            if spans and spans[-1].get("flags", 0) & 1 and spans[-1]["text"].isdigit():
+                row["superscript"] = spans[-1]["text"]
             if replacements:
                 row["wingdings_markers_replaced"] = replacements
             if font_repairs:

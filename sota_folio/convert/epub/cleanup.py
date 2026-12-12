@@ -176,6 +176,24 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
             path = reference(package_path, item.get('href', ''))
             if item.get('media-type') in {'application/xhtml+xml', 'text/html'} and path in files:
                 trees[path] = read_xml(files[path], path, stats)
+        if not any(PurePosixPath(n.lower()).suffix in FONT_EXT for n in files):
+            for tree in trees.values():
+                body = tree.find('{*}body')
+                if body is None:
+                    continue
+                for node in body.iter():
+                    if tag(node) in {'script','style','code','pre','math','svg'}:
+                        continue
+                    for attr in ('text','tail'):
+                        original = getattr(node, attr)
+                        if not original or not re.search('[\ue000-\uf8ff]', original):
+                            continue
+                        value = repair_legacy_readings(original)
+                        if value != original:
+                            setattr(node, attr, value)
+                            stats['legacy_readings_repaired'] = stats.get('legacy_readings_repaired',0)+1
+            if stats.get('legacy_readings_repaired'):
+                warnings.append('Normalized legacy Chinese characters or pinyin. Check inferred pronunciation against the source.')
         keep_fonts=any(any(0xe000<=ord(c)<=0xf8ff for c in text(t)) for t in trees.values())
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
         if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
@@ -199,6 +217,12 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
         creator=metadata.find('{http://purl.org/dc/elements/1.1/}creator')
         if creator is None:creator=ET.SubElement(metadata,'{http://purl.org/dc/elements/1.1/}creator')
         if not(creator.text or '').strip():creator.text='Unknown'
+        title = metadata.find('{http://purl.org/dc/elements/1.1/}title')
+        if promotions and title is not None and title.text:
+            short = collection_title(title.text, creator.text)
+            if short != title.text:
+                title.text = short
+                stats['collection_title_cleaned'] = 1
         for item in items:
             path=reference(package_path,item.get('href'))
             if item.get('media-type')=='text/css' and path in files:
@@ -307,3 +331,21 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
 
 
 
+
+
+def repair_legacy_readings(value):
+    """Restrict legacy encodings to recognizable contexts in fontless EPUBs."""
+    value = value.replace("奕\ue844", "奕䜣")
+    value = re.sub(r"(?<=[泷瀧]（)I\ue7b2ng(?=）)", "lóng", value)
+    tones = str.maketrans({"\ue563":"ā", "\ue564":"á", "\ue565":"ǎ", "\ue566":"à"})
+    return re.sub(r"(?<=[\u3400-\u9fff][（(])[a-zA-Zü]{0,3}[\ue563-\ue566](?:ng?|i|o)?(?=[）)])",
+                  lambda m: m.group().translate(tones), value)
+
+
+def collection_title(title, author):
+    """Drop a repeated author and a sales blurb after a complete volume count."""
+    match = re.fullmatch(r"([^：:]+)[：:](.+?[（(]全[一二三四五六七八九十百\d]+[册冊卷][）)])"
+                         r"[（(](?:知名|著名|畅销|重磅|热销)[^（）()]{8,}[！!][）)]", title.strip())
+    if match and match[1].strip() == author.strip() and author != "Unknown":
+        return match[2].strip()
+    return title

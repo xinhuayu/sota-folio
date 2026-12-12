@@ -35,13 +35,23 @@ The ZIP includes Python and the conversion tools. You can convert books offline 
 
 Batch image tools optimize supported KFX and AZW3 files. USB copy can send KFX or AZW3 to a compatible Kindle and EPUB to a KOReader folder. Kindle manages on-device search indexing after transfer.
 
+## Check chapter links and covers
+
+A PDF bookmark can point to a valid page that belongs to another chapter. Sōta Folio compares unmatched bookmarks with printed headings in the selected pages. When it finds a unique match, it moves the link and records the old and new page numbers in the conversion report. If several pages match, it keeps the original destination and flags the ambiguity. A chapter list you supply takes precedence.
+
+The converter also recognizes repeated divider headings, separates long chapter titles from body text, and keeps introductory sections that precede the first bookmark. For KFX, it looks for a reading start such as a preface or introduction while keeping the cover and contents accessible.
+
+When a PDF starts with a single cover image followed by digital text, automatic conversion can use the original artwork at its natural proportions and trim wide blank borders. This avoids a second page of OCR text from the cover. Check the cover and author in the saved book, especially when the converter recovered missing metadata.
+
+Open **Preview in browser → Contents** and try a chapter near the beginning, middle, and end. Check the heading and first paragraph after each jump. A link that opens successfully can still lead to the wrong passage.
+
 ## Tables and charts in scanned PDFs
 
 PDF-to-EPUB and PDF-to-KFX automatically crop detected tables and charts with their captions, legends, axis labels, and adjoining source notes or footnotes. Surrounding prose stays searchable and reflows when you change the reader's font size. If Sōta Folio cannot establish a reliable crop for a detected table or figure, it keeps the full scanned page to preserve the graphic.
 
 For PDFs with vector artwork, the converter checks for text between neighboring tables before extending a crop. It preserves detected decision trees and stacked fractions as high-resolution crops when reading their labels as ordinary text would lose the layout. Text contained in those crops is part of the image. Inspect the converted book for complex equations, diagram labels, and page order.
 
-Known PDF font encodings are normalized before export. Supported Wingdings list markers become ordinary bullets, and recognized font-specific spacing or comparison signs become standard characters.
+The converter distinguishes linked citation underlines from fraction bars so more references remain searchable. It normalizes supported Wingdings markers, legacy Chinese characters, and selected mathematical symbols. In EPUBs without embedded fonts, it can recover some legacy pinyin spellings. Check pronunciation warnings against the source. If unsupported symbols still need a special font, keep the EPUB and resolve those characters before exporting to Kindle.
 
 ## Conversion settings
 

@@ -17,11 +17,11 @@ MEDIA = {"img", "image", "svg", "math", "table", "audio", "video", "object", "ca
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 FRONT = re.compile(
     r"^(?:cover(?: page)?|title page|copyright(?: page)?|contents|table of contents|dedication"
-    r"|封面|扉[页頁]|版[权權]|目[录錄]|[献獻][词詞])(?:$|[\s:：])", re.I,
+    r"|Front matter|前置[内內]容|封面|扉[页頁]|版[权權](?:信息)?|(?:全[书書])?目[录錄]|[献獻][词詞])(?:$|[\s:：])", re.I,
 )
 START = re.compile(
     r"^(?:preface|foreword|prologue|introduction|chapter\s+(?:1|one|i)(?!\w)"
-    r"|第[一壹1]章|[绪緒导導]论|緒論|導論|序言|前言|引言|楔子|序章)(?:$|[\s:：.、—-]|(?<=[章论論言子]))",
+    r"|第[一二三四五六七八九十0-9]+版(?:自序|前言)|[编編]者的[话話]|[导導]言|第[一壹1]章|[绪緒导導]论|緒論|導論|序言|前言|引言|楔子|序章)(?:$|[\s:：.、—-]|(?<=[章论論言子]))",
     re.I,
 )
 INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))

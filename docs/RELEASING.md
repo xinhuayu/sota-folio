@@ -1,8 +1,8 @@
 # Publish Sōta Folio
 
-Create a public GitHub repository named `sota-folio` from the GitHub-ready
-source folder. Include hidden files so GitHub Actions and the ignore rules
-are available. Use the prepared release files for the first release.
+Build from a clean checkout of the revision you plan to tag. Keep the previous release pair outside the build output folder. Use the same revision for the portable app, corresponding source, and release tag.
+
+Before publishing, compare both ZIPs with **SHA256SUMS.txt** and check the portable hash in **SOURCE-MANIFEST.json** inside the source ZIP. Inspect the archive entries for user paths, credentials, review data, books, and converted files. Regression tests should generate synthetic inputs in temporary folders.
 
 ## Release assets
 

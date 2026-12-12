@@ -85,6 +85,15 @@ def stacked_fractions(page, strokes):
             if 3 <= right.x - left.x <= 25 and abs(left.y - right.y) < .6]
     if not bars:
         return []
+    # Short underlines on linked citation numbers can look like fraction bars.
+    try:
+        links = [link["from"] for link in page.get_links() if link.get("from")]
+    except (RuntimeError, ValueError):
+        links = []
+    if links:
+        bars = [(a,b) for a,b in bars if not any((a+b)*.5 in box for box in links)]
+        if not bars:
+            return []
     blocks = page.get_text("rawdict", flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
     numbers = [fitz.Rect(char["bbox"]) for block in blocks for line in block.get("lines", ())
                for span in line["spans"] for char in span["chars"]

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import html
+import io
 import json
 import math
 import re
@@ -1228,6 +1229,82 @@ def printed_contents_headings(doc, cfg, pages):
     return [h for h in headings if h["page"] in pages]
 
 
+def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
+    """Use unique printed headings, never a fuzzy substring of body text."""
+    if not headings:
+        return
+    targets = defaultdict(list)
+    for h in headings:
+        rows = page_lines(doc[h["page"]-1], cfg)
+        title = h["title"]
+        if len(title) > 64 and rows:
+            first = rows[0]["text"].strip()
+            if (2 <= len(first) <= 40 and title.startswith(first + " ")
+                    and len(rows) > 1 and len(heading_key(rows[1]["text"])) >= 5
+                    and heading_key(title[len(first):]).startswith(heading_key(rows[1]["text"]))):
+                h["title"] = first
+                warnings.append(f"Shortened a bookmark containing body text on page {h['page']}.")
+        found = heading_match(rows, h.get("match", h["title"]))
+        if not found and re.match(r"^附[录錄]", title):
+            rows = list(pdf_lines(doc[h["page"]-1]))
+            found = heading_match(rows, title)
+        if found:
+            last = rows[found[1]-1]
+            suffix = last.get("superscript")
+            if suffix and title.endswith(suffix) and re.match(r"^附[录錄]", title):
+                h.update(title=title[:-len(suffix)].rstrip(), match=title)
+            continue
+        key = heading_key(h["title"])
+        if 4 <= len(key) <= 100:
+            targets[key].append(h)
+    if targets:
+        hits = defaultdict(set)
+        for n in sorted(pages):
+            rows = page_lines(doc[n-1], cfg)
+            if not rows or FRONT.match(rows[0]["text"]):
+                continue
+            body = median(row["size"] for row in rows)
+            candidates = set()
+            for i,row in enumerate(rows):
+                if i >= 4 and row["size"] < 1.1 * body:
+                    continue
+                key = ""
+                for part in rows[i:i+4]:
+                    key += heading_key(part["text"])
+                    if len(key) > 100:
+                        break
+                    if key in targets:
+                        candidates.add(key)
+            # An unlabelled contents listing can repeat many headings.
+            if len(candidates) < 4:
+                for key in candidates:
+                    hits[key].add(n)
+        for key, group in targets.items():
+            if len(group) == 1 and len(hits[key]) == 1:
+                h = group[0]
+                destination = next(iter(hits[key]))
+                repairs.append(dict(title=h["title"], from_page=h["page"], to_page=destination))
+                h["page"] = destination
+            elif len(hits[key]) > 1:
+                warnings.append(f"Ambiguous printed heading for bookmark on page {group[0]['page']}; kept original target.")
+    # Merge a title-only divider followed by the same heading over prose.
+    for left,right in zip(headings, headings[1:]):
+        n = left["page"]
+        if (right["page"] != n+1 or heading_key(left["title"]) != heading_key(right["title"])
+                or len(heading_key(left["title"])) < 4):
+            continue
+        rows = page_lines(doc[n-1], cfg)
+        found = heading_match(rows, left["title"])
+        if (found and found[1] == len(rows) and (not found[0] or
+                found[0] == 1 and re.fullmatch(r"PART\s+\w+", rows[0]["text"], re.I))
+                and heading_match(page_lines(doc[n], cfg), right["title"], True)):
+            right["level"] = min(left["level"], right["level"])
+            left["_duplicate"] = True
+            cfg.setdefault("_duplicate_lines", {})[n] = found
+            warnings.append(f"Merged repeated divider heading on pages {n} and {n+1}.")
+    headings[:] = [h for h in headings if not h.get("_duplicate")]
+
+
 def find_headings(doc, cfg, pages, warnings):
     if cfg.get("azw3_text_compression", "palmdoc") not in {"palmdoc", "compact"}:
         raise ValueError("azw3_text_compression must be palmdoc or compact")
@@ -1242,7 +1319,9 @@ def find_headings(doc, cfg, pages, warnings):
         headings = [
             dict(level=l, title=t.strip(), page=p)
             for l, t, p in bookmarks
-            if p in pages and not FRONT.match(t.strip())
+            if p in pages and (not FRONT.match(t.strip()) or
+                (re.fullmatch(r"目\s*[录錄]", t.strip()) and
+                 heading_match(page_lines(doc[p-1], cfg), t, True)))
         ]
         if not headings:
             printed = printed_contents_headings(doc, cfg, pages)
@@ -1264,6 +1343,13 @@ def find_headings(doc, cfg, pages, warnings):
                 )
             if re.match(r"^\d+\.\d+", h["title"]):
                 h["level"] = max(h["level"], 3)
+        reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings)
+        if not english and headings:
+            first = min(h["page"] for h in headings)
+            for n in sorted(p for p in pages if p < first):
+                rows = page_lines(doc[n-1], cfg)
+                if rows and re.fullmatch(r"(?:版[权權]信息|出版[说說]明|序|自序|前言|扉[页頁]|目[录錄])", normalize(rows[0]["text"])):
+                    headings.append(dict(level=1, title=rows[0]["text"], page=n))
         if (
             not headings
             and not english
@@ -1281,6 +1367,8 @@ def find_headings(doc, cfg, pages, warnings):
                 "No usable bookmarks: headings inferred from printed chapter titles. Inspect and set chapters if needed."
             )
         for p in sorted(pages - divider_pages):
+            if p in cfg.get("_duplicate_lines", {}):
+                continue
             lines = page_lines(doc[p - 1], cfg)
             gutter = column_gutter(lines, doc[p - 1].rect, cfg.get("columns", "auto"))
             if (
@@ -1361,6 +1449,55 @@ def find_headings(doc, cfg, pages, warnings):
             "No chapters found. Supply a chapters list in --config; run inspect first."
         )
     return sorted(headings, key=lambda h: h["page"]), divider_pages, repairs
+
+
+def trim_cover_padding(image):
+    """Trim only broad white bands immediately bordering full-bleed artwork."""
+    gray = image.convert("L")
+    bounds = gray.point(lambda v: 255 if v < 232 else 0).getbbox()
+    if not bounds:
+        return image
+    w,h = image.size
+    x,y,r,b = bounds
+    if (w > h*.74 and .45*w <= r-x < .65*w and b-y > .8*h
+            and min(x,w-r) > .14*w and abs(x-(w-r)) < .04*w):
+        pad = min(x-4,w-r-4,round((w-.65*h)/2))
+        if pad > 0:
+            return image.crop((pad,0,w-pad,h))
+    if r-x < .65*w or b-y < .65*h:
+        return image
+    edges = [(x,y,x+2,b), (x,y,r,y+2), (r-2,y,r,b), (x,b-2,r,b)]
+    output = [0,0,w,h]
+    for i, edge in enumerate(edges):
+        if abs(bounds[i]-output[i]) < .035 * (w,h)[i%2]:
+            continue
+        band = gray.crop(edge)
+        if sum(band.histogram()[:232]) > .55 * band.width * band.height:
+            output[i] = bounds[i] + (-2 if i < 2 else 2)
+    return image.crop(output)
+
+
+def original_cover(page):
+    """Only extract a simple, unmasked, upright image with no other page art."""
+    if page.rotation or page.get_drawings() or page.first_annot:
+        return None
+    images = page.get_image_info(xrefs=True)
+    if len(images) != 1 or not images[0]["xref"]:
+        return None
+    info = images[0]
+    a,b,c,d,_,_ = info["transform"]
+    if (a <= 0 or d <= 0 or b or c or info.get("has-mask")
+            or info["width"] * info["height"] > 30000000):
+        return None
+    try:
+        raw = page.parent.extract_image(info["xref"])
+        if not raw or raw.get("smask"):
+            return None
+        with Image.open(io.BytesIO(raw["image"])) as image:
+            if image.mode in {"RGB","L"}:
+                return image.convert("RGB")
+    except (ValueError, OSError, RuntimeError):
+        return None
 
 
 def compress_image(image):
@@ -1509,6 +1646,19 @@ def write_pdf_epub(src, output, cfg):
             pages -= set(blank_scan_pages)
         if not pages:
             raise ValueError("The selected range contains only confidently blank scanned pages.")
+        # A single image cover followed by digital text already has a dedicated
+        # spine item. Avoid generating a second page of spurious OCR.
+        cover_only = False
+        if (start_page == 1 and 1 in pages and len(pages) > 1 and cfg.get("ocr", "auto") == "auto"
+                and not cfg.get("keep_full_page_scans") and "chapters" not in cfg
+                and not doc[0].get_text().strip() and len(doc[0].get_image_info()) == 1
+                and scan_background(doc[0], doc[0].get_image_info()[0])
+                and any(re.fullmatch(r"封面|cover(?: page)?", t.strip(), re.I) is None
+                        for l,t,n in doc.get_toc() if n > 1)
+                and not any(n == 1 and not FRONT.match(t) for l,t,n in doc.get_toc())
+                and sum(len(doc[n-1].get_text().strip()) > 80 for n in sorted(pages)[1:8]) >= 2):
+            pages.remove(1)
+            cover_only = True
         layout_image_pages = {p for p in pages if layout_sensitive_scan(doc[p - 1])}
         # A data-heavy page can still have useful prose outside its table.
         # Keep the embedded lines long enough to attempt a bounded crop.
@@ -1578,14 +1728,14 @@ def write_pdf_epub(src, output, cfg):
         pages -= {
             p for p in divider_pages if not keep_sparse_scan(p, page_lines(doc[p - 1], cfg))
         }
-        if "start_page" not in cfg:
+        if "start_page" not in cfg and not cover_only:
             first_heading = headings[0]["page"]
             found_front_matter = False
             for p in sorted(p for p in pages if p < first_heading):
                 opening = page_lines(doc[p - 1], cfg)
                 if keep_sparse_scan(p, opening):
                     continue
-                if opening and FRONT.match(opening[0]["text"]):
+                if opening and FRONT.match(opening[0]["text"]) and len(opening) == 1:
                     pages.remove(p)
                     continue
                 if found_front_matter:
@@ -1815,6 +1965,9 @@ def write_pdf_epub(src, output, cfg):
                 artwork_pages.append(p)
             if any(cells is not None for _, cells in regions):
                 text_table_pages.append(p)
+            if p in cfg.get("_duplicate_lines", {}):
+                start, stop = cfg["_duplicate_lines"][p]
+                consumed.update(id(line) for line in lines[start:stop])
             for h in headings_by_page[p]:
                 found = heading_match(lines, h.get("match", h["title"]))
                 if found:
@@ -1828,8 +1981,6 @@ def write_pdf_epub(src, output, cfg):
                     if p not in layout_image_pages:
                         warnings.append(f"Heading not matched on PDF page {p}; inserted at page start: {h['title']}")
                     events.append((-1, "heading", h, page.rect.x0, page.rect.x1))
-            if current is None and not any(e[1] == "heading" for e in events):
-                heading(dict(title=front_matter, level=1))
             if retain_images:
                 try:
                     page_links = page.get_links()
@@ -1970,6 +2121,7 @@ def write_pdf_epub(src, output, cfg):
                 if kind == "heading":
                     heading(value)
                     continue
+                # Create front matter only when a real content event arrives.
                 if current is None:
                     heading(dict(title=front_matter, level=1))
                 side = column_side(x0, x1, gutter)
@@ -2076,12 +2228,35 @@ def write_pdf_epub(src, output, cfg):
         )
         source_author = (doc.metadata.get("author") or "").strip()
         author = cfg.get("author", "").strip() or pdf_author(source_author) or "Unknown"
+        if not english:
+            inferred = None
+            named = re.fullmatch(r"([\u3400-\u9fff]{2,4})《([^》]+)》", src.stem)
+            quoted = re.fullmatch(r"《([^》]+)》([\u3400-\u9fff]{2,4})", src.stem)
+            if named and any(re.search(r"(?m)^\s*" + named[1] + r"\s*著\s*$", doc[n-1].get_text())
+                             for n in sorted(pages)[:5]):
+                inferred, book = named.groups()
+            elif quoted and author.casefold() == "unknown" and quoted[1] in title and quoted[2] in title:
+                book, inferred = quoted.groups()
+            if inferred and not cfg.get("author", "").strip():
+                author = inferred
+                warnings.append("Recovered the author from the filename and corroborating PDF text or metadata.")
+            if not cfg.get("title"):
+                if inferred:
+                    title = book
+                title = re.sub(r"^【精排】|\s*[(（](?:独立作者|[^()（）]*(?:书系|丛书[^()（）]*文库)|献给[^()（）]{20,})[)）]$", "", title).strip() or title
         author_repaired = bool(source_author and not cfg.get("author", "").strip() and author != source_author)
         first_page = doc[start_page - 1]
         scale = min(2.5, 1000 / max(first_page.rect.width, first_page.rect.height))
-        cover = optimize_image(
-            first_page.get_pixmap(matrix=fitz.Matrix(scale, scale)).tobytes("png")
-        )
+        pix = first_page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+        if cover_only:
+            art = original_cover(first_page) or Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            art = trim_cover_padding(art)
+            art.thumbnail((1200,1500), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            art.save(buf, "PNG")
+            cover = optimize_image(buf.getvalue())
+        else:
+            cover = optimize_image(pix.tobytes("png"))
     uid = "urn:uuid:" + str(uuid.uuid4())
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     esc = html.escape
@@ -2166,10 +2341,11 @@ def write_pdf_epub(src, output, cfg):
         warnings.append(f"Replaced {wingdings_markers} Wingdings list marker(s) with standard Unicode symbols.")
     if font_codes:
         repairs["pdf_font_codes_repaired"] = font_codes
-        warnings.append(f"Repaired {font_codes} font-specific space or comparison character(s) in the PDF text layer.")
+        warnings.append(f"Repaired {font_codes} font-specific character(s) in the PDF text layer.")
     if author_repaired:
-        repairs["repeated_pdf_author_removed"] = 1
-        warnings.append("Removed a concatenated repeat at the end of the PDF author name.")
+        key = "repeated_pdf_author_removed" if source_author.startswith(author) and source_author != author else "pdf_author_cleaned"
+        repairs[key] = 1
+        warnings.append("Cleaned PDF author metadata. Verify the author before sharing.")
     return {
         "source": str(src),
         "start_page": start_page,
@@ -2181,6 +2357,7 @@ def write_pdf_epub(src, output, cfg):
         "characters": character_count,
         "images": len(assets),
         "bookmark_repairs": bookmark_repairs,
+        "dedicated_pdf_cover": cover_only,
         "omitted_note_icons": omitted_note_icons,
         "retained_image_only_pages": image_only_pages,
         "skipped_embedded_text_scan_pages": skipped_embedded_text_scan_pages,

@@ -57,6 +57,7 @@ DIVIDER_LABEL = re.compile(
     r"^(第[一二三四五六七八九十百零〇两\d]+(?:部分|章|编|篇|部|卷))\s*(.+)$"
 )
 FIELDS = {
+    "remove_watermark",
     "title",
     "author",
     "azw3_text_compression",
@@ -454,7 +455,7 @@ def duplicate_scan_crops(doc, candidates, language):
     return duplicates
 
 
-FIGURE_NUMBER = re.compile(r"^(?:图|圖|Figure|Fig\.)\s*\d", re.I)
+FIGURE_NUMBER = re.compile(r"^(?:图|圖|Figure|Picture|Fig\.)\s*\d", re.I)
 
 
 def nearby_figure_caption(rect, captions):
@@ -540,6 +541,17 @@ def page_artwork(page, cfg, lines):
         return regions
 
     drawings = page.get_drawings()
+    captions = [line for line in lines if FIGURE_NUMBER.match(line["text"])]
+    # A raster plot may have axis labels and a legend painted by PDF text operators.
+    if captions and not page.rotation:
+        for image in page.get_image_info():
+            plot = fitz.Rect(image["bbox"]) & page.rect
+            if (plot.width < page.rect.width * .14 or plot.height < 28
+                    or scan_background(page, image) or any(plot.intersects(r) for r, _ in regions)):
+                continue
+            caption = nearby_figure_caption(plot, captions)
+            if caption and any(plot.intersects(line_rect(l)) for l in lines if l is not caption):
+                regions.append((chart_crop(plot, caption, list(pdf_lines(page)), [], page.rect), None))
     if not drawings:
         return regions
     strokes = list(segments(drawings))
@@ -592,7 +604,6 @@ def page_artwork(page, cfg, lines):
             regions.append((rect, cells))
 
     # A substantial drawing near a figure caption is likely a vector chart or diagram.
-    captions = [line for line in lines if FIGURE_NUMBER.match(line["text"])]
     if captions:
         clusters = page.cluster_drawings(drawings=drawings, x_tolerance=8, y_tolerance=8)
         for rect in clusters:
@@ -708,6 +719,83 @@ def detect_book_language(source):
     )
 
 
+def margin_download(row, page, cfg):
+    if not cfg.get("remove_watermark", True) or not re.match(r"Downloaded from https?://", row["text"], re.I):
+        return False
+    box = line_rect(row) * page.rotation_matrix
+    return (box.x0 >= page.rect.width * .9 or box.x1 <= page.rect.width * .1
+            or box.y0 >= page.rect.height * .92 or box.y1 <= page.rect.height * .08)
+
+
+def landscape_plate(page):
+    """Detect sideways plates in portrait books without flattening ordinary prose."""
+    if page.rotation not in (90, 270) or page.rect.width <= page.rect.height:
+        return False
+    rows = [line for block in page.get_text("dict", flags=0)["blocks"] for line in block["lines"]]
+    if not rows or not any(abs(row["dir"][1]) > .9 for row in rows):
+        return False
+    texts = ["".join(s["text"] for s in row["spans"]).strip() for row in rows]
+    pictures = len(page.get_image_info())
+    drawings = len(page.get_drawings())
+    if drawings and any(re.match(r"^(?:Appendix +)?Table +[A-Z0-9]", t, re.I) for t in texts[:4]):
+        return True
+    # A divider or border alone does not make a rotated page a chart.
+    prose = [t for t in texts if len(t.split()) >= 5 or len(re.findall(r"[一-鿿]", t)) >= 12]
+    if len(prose) >= max(3, .55 * len(texts)) and pictures < 2 and drawings < 10:
+        return False
+    if pictures >= 8 or drawings >= 30:
+        return True
+    return (sum(len(t) < 40 for t in texts) >= len(rows) * .45
+            and (pictures + drawings > 0) and len(rows) >= 6)
+
+
+def plate_image(page, cfg):
+    pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), alpha=False)
+    for row in pdf_lines(page):
+        if margin_download(row, page, cfg):
+            mask = line_rect(row) * page.rotation_matrix * fitz.Matrix(2.5, 2.5)
+            pix.set_rect(mask.irect & pix.irect, (255, 255, 255))
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    bounds = image.convert("L").point(lambda v: 255 if v < 245 else 0).getbbox()
+    if bounds:
+        x, y, r, b = bounds
+        image = image.crop((max(0,x-15), max(0,y-15), min(image.width,r+15), min(image.height,b+15)))
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    return {"ext": "png", "image": buf.getvalue()}
+
+
+def index_gutter(lines, width):
+    # Locate the inner edge of the right column even on short final pages.
+    starts = [l["x"] for l in lines if .49 * width <= l["x"] <= .62 * width]
+    if len(starts) >= 2 and sum(l["right"] < min(starts) for l in lines) >= 3:
+        return min(starts) - .5
+    return None
+
+
+def index_entries(lines, gutter):
+    """Join hanging continuations within each column, never across columns."""
+    result = []
+    margins = {}
+    for side in (0, 1) if gutter else (None,):
+        group = [l for l in lines if column_side(l["x"], l["right"], gutter) == side]
+        if group:
+            margins[side] = min(l["x"] for l in group)
+    for row in lines:
+        side = column_side(row["x"], row["right"], gutter)
+        previous = result[-1] if result else None
+        if (previous and side in margins and row["x"] >= margins[side] + row["size"] * .75
+                and column_side(previous["x"], previous["right"], gutter) == side
+                and previous["y"] < row["y"] <= previous["bottom"] + row["size"]
+                and abs(row["size"] - previous["size"]) < 1):
+            previous["text"] = join_text(previous["text"], row["text"], True)
+            previous["right"] = max(previous["right"], row["right"])
+            previous["bottom"] = row["bottom"]
+        else:
+            result.append(dict(row, index_start=side in margins))
+    return result
+
+
 def page_lines(page, cfg):
     width, height = page.rect.width, page.rect.height
     top = height * cfg.get("top_margin", 0.025)
@@ -717,13 +805,15 @@ def page_lines(page, cfg):
     lines = []
     for line in pdf_lines(page) if raw is None else raw:
         text, y = line["text"], line["y"]
-        if not text or not top <= y <= bottom:
+        if not text or not top <= y <= bottom or margin_download(line, page, cfg):
             continue
         if FOLIO.fullmatch(text) and (y < height * 0.08 or y > height * 0.88):
             continue
         if not any(re.search(p, text) for p in drop_patterns):
             lines.append(line)
     gutter = column_gutter(lines, page.rect, cfg.get("columns", "auto"))
+    if page.number + 1 in cfg.get("_index_pages", ()):
+        gutter = index_gutter(lines, width) or gutter
     bottom = cfg.get("bottom_margin", 0.045 if gutter is not None else 0.07)
     lines = [line for line in lines if line["y"] <= height * (1 - bottom)]
     if gutter is not None or cfg.get("_two_column_document"):
@@ -776,7 +866,15 @@ def page_lines(page, cfg):
                 and abs(line["y"] - last["y"]) < min(line["size"], last["size"]) * 0.36
                 and -2 <= line["x"] - last["right"] < line["size"] * 2.5
             ):
-                if last.get("wingdings_markers_replaced") and last["text"] in LIST_MARKERS:
+                if (re.fullmatch("[A-Z]", last["text"]) and last["size"] >= 1.8 * line["size"]
+                        and re.match("[a-z]", line["text"]) and line["x"]-last["right"] <= .45*line["size"]):
+                    # A dropped capital may share a baseline with the next row.
+                    # Use the first body line for ordering and paragraph metrics.
+                    last["text"] += (" " if last["text"] == "I" and re.match(r"(?:started|was|had|have|am|will|can|would|did|saw|went|think|found)\b", line["text"]) else "") + line["text"]
+                    for key in ("size", "order_y", "y", "bottom"):
+                        if key in line:
+                            last[key] = line[key]
+                elif last.get("wingdings_markers_replaced") and last["text"] in LIST_MARKERS:
                     last["text"] += " " + line["text"]
                 else:
                     last["text"] = join_text(last["text"], line["text"])
@@ -1239,7 +1337,7 @@ def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
         title = h["title"]
         if len(title) > 64 and rows:
             first = rows[0]["text"].strip()
-            if (2 <= len(first) <= 40 and title.startswith(first + " ")
+            if (2 <= len(first) <= 40 and not first.isnumeric() and title.startswith(first + " ")
                     and len(rows) > 1 and len(heading_key(rows[1]["text"])) >= 5
                     and heading_key(title[len(first):]).startswith(heading_key(rows[1]["text"]))):
                 h["title"] = first
@@ -1305,6 +1403,98 @@ def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
     headings[:] = [h for h in headings if not h.get("_duplicate")]
 
 
+def front_metadata(doc, stem):
+    """Accept an English title prefix or author only with independent evidence."""
+    front = [unicodedata.normalize("NFKC", p.get_text()) for p in (doc[i] for i in range(min(len(doc), 10)))]
+    title, author = None, None
+    for page in front:
+        lines = [line.strip() for line in page.splitlines() if line.strip()]
+        if len(lines) == 1 and 10 <= len(lines[0]) <= 120 and len(lines[0].split()) >= 3:
+            if (sum(len(word) > 1 for word in lines[0].split()) >= 2
+                    and heading_key(stem).startswith(heading_key(lines[0]))):
+                title = lines[0]
+        for line in lines:
+            match = re.fullmatch(r"(?:Copyright +)?© +([A-Z][A-Za-z. '’-]+),? +(?:19|20)\d\d", line)
+            if match and re.fullmatch(r"[A-Z][a-z]+(?: [A-Z](?:[a-z]+|\.)){1,3}", match[1]):
+                if any(heading_key(match[1]) == heading_key(line)
+                       for other in front if other != page for line in other.splitlines()):
+                    author = match[1]
+        if 1 <= len(lines) <= 8 and lines[-1].isupper() and " " in lines[-1]:
+            for other in front:
+                name = re.match(r"([A-Z][a-z]+(?: [A-Z][a-z]+){1,3}) is (?:an? |the )", other.strip())
+                if name and heading_key(lines[-1]) == heading_key(name[1]):
+                    author = name[1]
+    if not title:
+        # A catalog title followed by a subtitle can confirm a spaced half-title.
+        for line in "\n".join(front).splitlines():
+            short = line.partition(" : ")[0].strip()
+            if (" : " in line and 10 <= len(short) <= 90 and heading_key(stem).startswith(heading_key(short))
+                    and any(heading_key(short) == heading_key(other) for page in front for other in page.splitlines())):
+                title = short.title()
+                break
+    return title, author
+
+
+def spelled_chapters(doc, cfg, pages):
+    units = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split()
+    words = units[1:] + [ten + ("-" + units[i] if i else "")
+                         for ten in "Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety".split()
+                         for i in range(10)]
+    chapters = {heading_key("Chapter " + word): (n, "Chapter " + word)
+                for n, word in enumerate(words, 1)}
+    labels = {heading_key(t): t for t in ("Contents", "Prologue", "Introduction", "Epilogue",
+              "Afterword", "Acknowledgments", "Acknowledgements", "Notes", "Selected Bibliography",
+              "Bibliography", "Index", "Photographic Credits")}
+    found, numbers, seen = [], [], set()
+    part = False
+    previous_number = 0
+    saw_words = False
+    gaps = []
+    for n in sorted(pages):
+        rows = page_lines(doc[n-1], cfg)
+        if not rows:
+            continue
+        first = rows[0]["text"].strip()
+        key = heading_key(first)
+        level = 1
+        numeric = re.fullmatch(r"chapter\s+(\d{1,4})(?:\s*[:.―–—-]\s*.+)?", first, re.I)
+        named = re.fullmatch(r"(chapter\s+[A-Za-z -]+?)\s*[:.―–—]\s*.+", first, re.I)
+        chapter_key = heading_key(named[1]) if named else key
+        if chapter_key in chapters or numeric:
+            # Endnotes sometimes repeat individual chapter headings.
+            if key in seen and seen.intersection({"notes", "bibliography", "selectedbibliography", "index"}):
+                continue
+            number, title = (int(numeric[1]), first) if numeric else chapters[chapter_key]
+            if named:
+                title = first
+            if number <= previous_number:
+                return []
+            if previous_number and number > previous_number + 1:
+                gaps.append(n)
+            previous_number = number
+            saw_words |= numeric is None
+            numbers.append(number)
+            level = 2 if part else 1
+            found.append(dict(page=n, level=level, title=title))
+            seen.add(key)
+            continue
+        elif re.fullmatch(r"Part\s+(?:[IVXLCDM]+|\d+)", first, re.I) and len(rows) <= 5:
+            part, title = True, first
+            previous_number = 0
+        elif key in labels and key not in seen:
+            title = labels[key]
+        else:
+            continue
+        if key not in seen:
+            found.append(dict(page=n, level=level, title=title))
+            seen.add(key)
+    # Let the general detector handle purely numeric outlines.
+    if not saw_words or len(numbers) < 2:
+        return []
+    cfg["_chapter_gaps"] = gaps
+    return found
+
+
 def find_headings(doc, cfg, pages, warnings):
     if cfg.get("azw3_text_compression", "palmdoc") not in {"palmdoc", "compact"}:
         raise ValueError("azw3_text_compression must be palmdoc or compact")
@@ -1324,6 +1514,15 @@ def find_headings(doc, cfg, pages, warnings):
                  heading_match(page_lines(doc[p-1], cfg), t, True)))
         ]
         if not headings:
+            if english and (inferred := spelled_chapters(doc, cfg, pages)):
+                if cfg.get("_chapter_gaps"):
+                    printed = printed_contents_headings(doc, cfg, pages)
+                    if len(printed or []) > len(inferred):
+                        cfg["_heading_source"] = "matched_printed_contents"
+                        return printed, set(), []
+                    warnings.append(f"Chapter numbering skips before PDF pages {cfg['_chapter_gaps']}. Check the contents.")
+                cfg["_heading_source"] = "printed_chapter_numbers"
+                return inferred, set(), []
             printed = printed_contents_headings(doc, cfg, pages)
             if printed:
                 cfg["_heading_source"] = "matched_printed_contents"
@@ -1388,6 +1587,8 @@ def find_headings(doc, cfg, pages, warnings):
                 text, level = line["text"], 1
                 label = normalize(text).lower()
                 if cfg.get("_two_column_document") and label in ARTICLE_HEADINGS:
+                    if any(heading_key(b) == heading_key(text) for _, b, _ in bookmarks):
+                        continue
                     if label == "abstract" and any(
                         h["page"] == p and h["title"] == "English abstract"
                         for h in headings
@@ -1585,6 +1786,7 @@ def write_pdf_epub(src, output, cfg):
     pending, previous, current = "", None, None
     paragraph_count = character_count = wingdings_markers = font_codes = 0
     pending_blocks = []
+    index_pages = set()
     pending_pages = set()
     source_page_records = {}
     bibliography = False
@@ -1593,7 +1795,8 @@ def write_pdf_epub(src, output, cfg):
         nonlocal pending, paragraph_count
         if pending.strip() and current is not None:
             page_attr = ' '.join(map(str, sorted(pending_pages)))
-            current["body"].append(f'<p data-source-pages="{page_attr}">' + html.escape(pending.strip()) + "</p>")
+            style = ' class="noindent reference"' if pending_pages & index_pages else ''
+            current["body"].append(f'<p{style} data-source-pages="{page_attr}">' + html.escape(pending.strip()) + "</p>")
             paragraph_count += 1
         pending = ""
         pending_pages.clear()
@@ -1651,15 +1854,27 @@ def write_pdf_epub(src, output, cfg):
         cover_only = False
         if (start_page == 1 and 1 in pages and len(pages) > 1 and cfg.get("ocr", "auto") == "auto"
                 and not cfg.get("keep_full_page_scans") and "chapters" not in cfg
-                and not doc[0].get_text().strip() and len(doc[0].get_image_info()) == 1
+                and not any(not margin_download(row, doc[0], cfg) for row in pdf_lines(doc[0]))
+                and len(doc[0].get_image_info()) == 1
                 and scan_background(doc[0], doc[0].get_image_info()[0])
-                and any(re.fullmatch(r"封面|cover(?: page)?", t.strip(), re.I) is None
-                        for l,t,n in doc.get_toc() if n > 1)
-                and not any(n == 1 and not FRONT.match(t) for l,t,n in doc.get_toc())
+                and (any(re.fullmatch(r"封面|cover(?: page)?", t.strip(), re.I) is None
+                         for l,t,n in doc.get_toc() if n > 1)
+                     or any(re.search(r"(?im)^contents\s*$", doc[n-1].get_text()) for n in sorted(pages)[1:16]))
+                and not any(n == 1 and not FRONT.match(t.strip()) for l,t,n in doc.get_toc())
                 and sum(len(doc[n-1].get_text().strip()) > 80 for n in sorted(pages)[1:8]) >= 2):
             pages.remove(1)
             cover_only = True
-        layout_image_pages = {p for p in pages if layout_sensitive_scan(doc[p - 1])}
+        plates = set()
+        if cfg.get("images", "retain") == "retain" and cfg.get("ocr") != "force":
+            explicit = {r["page"] for r in cfg.get("figure_regions", [])}
+            plates = {p for p in pages - explicit if landscape_plate(doc[p - 1])}
+        # Text extraction uses unrotated coordinates, while page margins use
+        # the displayed dimensions. Normalize rotated prose in memory only.
+        for number in pages - plates - {r["page"] for r in cfg.get("figure_regions", [])}:
+            page = doc[number - 1]
+            if page.rotation in (90, 270) and page.get_text().strip():
+                page.remove_rotation()
+        layout_image_pages = {p for p in pages - plates if layout_sensitive_scan(doc[p - 1])}
         # A data-heavy page can still have useful prose outside its table.
         # Keep the embedded lines long enough to attempt a bounded crop.
         layout_text_candidates = {
@@ -1675,7 +1890,7 @@ def write_pdf_epub(src, output, cfg):
         cfg["_layout_image_pages"] = layout_image_pages
         scan_pages = []
         if cfg.get("ocr", "auto") != "off":
-            scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and (
+            scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and p not in plates and (
                 ocr_candidate(doc[p - 1]) or cfg.get("ocr") == "force" and any(
                     scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info()))]
         try:
@@ -1719,6 +1934,12 @@ def write_pdf_epub(src, output, cfg):
         headings_by_page = defaultdict(list)
         for h in headings:
             headings_by_page[h["page"]].append(h)
+        if mode == "auto":
+            for i, h in enumerate(headings):
+                if heading_key(h["title"]) in {"index", "subjectindex", "nameindex"}:
+                    end = next((a["page"] for a in headings[i+1:] if a["level"] <= h["level"]), len(doc)+1)
+                    index_pages.update(range(h["page"], end))
+        cfg["_index_pages"] = index_pages
         def keep_sparse_scan(p, lines):
             page = doc[p - 1]
             return retain_images and not usable_scan_text(page, lines) and any(
@@ -1767,7 +1988,7 @@ def write_pdf_epub(src, output, cfg):
         if retain_images and not keep_full_page_scans:
             candidates = []
             explicit_pages = {region["page"] for region in cfg.get("figure_regions", [])}
-            for p in sorted(pages):
+            for p in sorted(pages - plates):
                 page = doc[p - 1]
                 images = page.get_image_info(xrefs=True)
                 image_infos[p] = images
@@ -1831,7 +2052,7 @@ def write_pdf_epub(src, output, cfg):
         for p in sorted(pages):
             page = doc[p - 1]
             lines = prepared_lines.pop(p) if p in prepared_lines else page_lines(page, cfg)
-            if p in layout_image_pages:
+            if p in layout_image_pages or p in plates:
                 lines = []
             font_codes += sum(line.get("pdf_font_codes_repaired", 0) for line in lines)
             source_lines = [
@@ -1843,6 +2064,9 @@ def write_pdf_epub(src, output, cfg):
                 text='\n'.join(row['text'] for row in source_lines), lines=source_lines
             )
             gutter = column_gutter(lines, page.rect, mode)
+            if p in index_pages and sum(bool(re.search(r"\d", l["text"])) for l in lines) >= 5:
+                gutter = index_gutter(lines, page.rect.width) or gutter
+                lines = index_entries(lines, gutter)
             if gutter is not None:
                 two_column_pages.append(p)
             regions = [
@@ -1851,7 +2075,7 @@ def write_pdf_epub(src, output, cfg):
                 if retain_images or cells is not None
             ]
             images = image_infos.pop(p) if p in image_infos else (
-                page.get_image_info(xrefs=True) if retain_images else []
+                page.get_image_info(xrefs=True) if retain_images and p not in plates else []
             )
             drop_scan = p in prepared_scan_crops
             scan_crops = []
@@ -1888,10 +2112,16 @@ def write_pdf_epub(src, output, cfg):
                 if cells is None and asset not in assets:
                     if image is None:
                         matrix = fitz.Matrix(2.5, 2.5)
-                        pix = page.get_pixmap(matrix=matrix, clip=rect, alpha=False)
+                        # Extraction coordinates precede page rotation. Rendering
+                        # clips and masks must be transformed into display space.
+                        clip = (rect * page.rotation_matrix) & page.rect
+                        if clip.is_empty:
+                            warnings.append(f"Skipped artwork outside visible PDF page {p}.")
+                            return
+                        pix = page.get_pixmap(matrix=matrix, clip=clip, alpha=False)
                         for mask in masks:
                             pix.set_rect(
-                                ((mask * matrix).irect & pix.irect), (255, 255, 255)
+                                ((mask * page.rotation_matrix * matrix).irect & pix.irect), (255, 255, 255)
                             )
                         if any(rect.intersects(box) for box in image_folios):
                             cleaned_images.add(p)
@@ -1937,6 +2167,9 @@ def write_pdf_epub(src, output, cfg):
                             value += ''.join(f'<p class="note">{html.escape(note)}</p>' for note in notes)
                 events.append((rect.y0, kind, value, rect.x0, rect.x1))
 
+            if p in plates:
+                add_artwork(page.rect * page.derotation_matrix, ("plate", p), plate_image(page, cfg))
+                artwork_pages.append(p)
             for i, (rect, cells) in enumerate(regions):
                 asset = (p, i)
                 consumed.update(
@@ -2197,6 +2430,7 @@ def write_pdf_epub(src, output, cfg):
                     )
                     if (
                         indent
+                        or value.get("index_start")
                         or reference_start
                         or short_end
                         or gap > paragraph_gap
@@ -2228,6 +2462,12 @@ def write_pdf_epub(src, output, cfg):
         )
         source_author = (doc.metadata.get("author") or "").strip()
         author = cfg.get("author", "").strip() or pdf_author(source_author) or "Unknown"
+        if english and start_page == 1 and (title == src.stem or author == "Unknown"):
+            front_title, front_author = front_metadata(doc, src.stem)
+            if front_title and title == src.stem and not cfg.get("title"):
+                title = front_title
+            if front_author and author == "Unknown" and not cfg.get("author"):
+                author = front_author
         if not english:
             inferred = None
             named = re.fullmatch(r"([\u3400-\u9fff]{2,4})《([^》]+)》", src.stem)
@@ -2369,6 +2609,7 @@ def write_pdf_epub(src, output, cfg):
         "ocr_pages": sorted(ocr_lines.keys() & pages),
         "ocr_start_page": ocr_start_page,
         "blank_scan_pages_skipped": blank_scan_pages,
+        "landscape_plates": sorted(plates),
         "layout_image_pages": sorted(layout_image_pages),
         "rotated_table_pages": sorted(p for p, rotation in layout_rotations.items() if rotation),
         "ocr_unreadable_pages": unreadable_scans,

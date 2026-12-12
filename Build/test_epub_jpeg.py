@@ -36,6 +36,13 @@ def main():
             for name, data in members.items():
                 archive.writestr(name, data, compress_type=0 if name == 'mimetype' else 8)
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        compat = root / 'compat.epub'
+        assert convert_epub_images(source, compat, svg_only=True)['images_converted'] == 2
+        with ZipFile(compat) as z:
+            assert z.read(svg_name + '.png').startswith(b'\x89PNG')
+            for name in members:
+                if name.endswith(('.png', '.gif')):
+                    assert z.read(name) == members[name]
         output = root / 'jpeg.epub'
         report = convert_epub_images(source, output)
         assert report['images_converted'] == 4

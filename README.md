@@ -23,9 +23,10 @@ The ZIP includes Python and the conversion tools. You can convert books offline 
 ## What it does
 
 - **Recover text from scans.** Reuse a usable PDF text layer or recognize text with the Windows OCR language packs. Correct reading order, reconnect paragraphs and split words, and remove repeated page headings and folios. Choose a physical PDF page range or an OCR start page.
+- **Preserve book layouts.** For PDFs without bookmarks, Sōta Folio can recognize numbered English chapter headings even when the letters are spaced apart. It groups hanging index entries by column and renders rotated tables and diagrams with their labels as a single image. Text inside these images stays fixed when you resize the surrounding paragraphs.
 - **Customize EPUB.** Adjust paragraph cleanup, reader typography, whitespace, and image handling. The app can remove embedded fonts, repair cover information, and retain real diagrams and equations. An EPUB validated at this stage is the shared input for the other export formats.
-- **Export with modified Boko.** Write reflowable, unencrypted KFX locally. The bundled Rust source handles nested contents, EPUB body anchors, illustration destinations, and a readable opening. It reports unresolved links and preserves their visible text.
-- **Check the result.** Record malformed markup, invalid characters, missing resources, and broken links when found. Repair issues where the destination can be determined. For KFX, the app reads the output back to check the opening, contents destinations, selected source text, and explicitly marked MathML. A KFX that needs review is saved locally and skipped by automatic Kindle transfer.
+- **Export with modified Boko.** Write reflowable, unencrypted KFX locally. The bundled Rust source handles nested contents, EPUB body anchors, illustration destinations, and a readable opening. It preserves publisher index markers and multiple authors, repairs legacy cover links, and reports unresolved links. Invalid print page references are listed in the conversion report.
+- **Check the result.** Record malformed markup, invalid characters, missing resources, and broken links when found. Repair issues where the destination can be determined. For KFX, the app reads the output back to check the opening, contents order and nesting, internal links, illustrations, short sections, samples from longer chapters, and explicitly marked MathML. It converts inline and standalone SVG art to PNG for Kindle compatibility. These checks cannot guarantee that every link leads to the intended passage or that every diagram renders correctly on a device. A KFX that needs review is saved locally and skipped by automatic Kindle transfer.
 - **Read or preview a book offline.** Open an EPUB, AZW3, or unencrypted KFX in the browser reader and check the text, contents links, and illustrations before copying to a device.
 - **Review text with AI when an API is available.** Supply your own OpenAI API key and authorize transmission. Review can screen for likely OCR mistakes, missing text, broken sentences, and passages that are hard to read. Use the original PDF for source checks and approve proposed edits before saving a separate EPUB. [AI review and privacy](docs/AI_REVIEW.md)
 
@@ -34,6 +35,8 @@ The ZIP includes Python and the conversion tools. You can convert books offline 
 | Scanned or digital PDF, EPUB, unprotected MOBI/KF8, DOCX, TXT, Markdown, and local HTML | EPUB, KFX, AZW3, HTML, and Markdown |
 
 Batch image tools optimize supported KFX and AZW3 files. USB copy can send KFX or AZW3 to a compatible Kindle and EPUB to a KOReader folder. Kindle manages on-device search indexing after transfer.
+
+If two books in a batch would get the same Kindle filename, the second gets a numbered name. The app skips an existing file at that generated name instead of replacing it. With backup and replacement enabled, the app verifies a computer backup before replacing an existing book. It also backs up and refreshes a different cover thumbnail after verifying the book. With replacement off, a conflicting thumbnail stays in place and the app displays a warning.
 
 ## Check chapter links and covers
 

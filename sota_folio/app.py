@@ -11,7 +11,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageTk
 
-from sota_folio.filenames import available_output, book_filename, folder_filename_limit, pinyin_title
+from sota_folio.filenames import plan_kindle_names, available_output, book_filename, folder_filename_limit, pinyin_title
 from sota_folio.paths import LOGO_PATH
 from sota_folio.reader.server import BrowserReader, EXTENSIONS as READER_FORMATS
 
@@ -275,6 +275,8 @@ def main():
                 f"{image_only} image-only pages retained"
             )
         summary += f"\nOutput size · {display_size(report['output_bytes'])}"
+        if report.get("status") == "needs review":
+            summary += "\nNeeds review before copying to Kindle"
         if report.get("cleanup"):
             cleanup = report["cleanup"]
             summary += f"\nCleanup · {cleanup.get('paragraphs_joined', 0)} paragraph fragments joined; {cleanup.get('promotional_blocks_removed', 0)} promotional elements removed"
@@ -693,7 +695,23 @@ def main():
         join_fragments = join_broken_paragraphs.get()
         text_compression = "palmdoc" if copy_to_device else azw3_compression.get()
 
+        if batch and device is not None:
+            limit = 240
+            if device["kind"] == "folder":
+                folder = Path(device["path"])
+                if suffix == ".epub":
+                    folder = folder.parent / "EPUB Books"
+                limit = folder_filename_limit(folder)
+            try:
+                device_names = iter(plan_kindle_names(
+                    (pinyin_title(s.stem) if romanize else s.stem for s in sources), suffix, limit))
+            except ValueError as error:
+                messagebox.showerror("Kindle filenames", str(error), parent=root)
+                return
+
         def convert_one(src):
+            # Reserve a slot even if this input later fails conversion.
+            planned = next(device_names) if batch and device is not None else None
             from sota_folio.pdf.converter import convert, detect_book_language, local_path
 
             dest = local_path(chosen)
@@ -720,11 +738,16 @@ def main():
                 from sota_folio.kindle.transfer import copy_to_kindle
                 try:
                     if book_format == "KFX" and report["validation"].get("status") == "needs review":
-                        report["kindle_skipped"] = "The KFX reading order or contents needs review. The local copy and conversion report are available."
+                        report["kindle_skipped"] = "KFX checks found issues. Review the warnings before copying. The local copy and conversion report are available."
                         report.setdefault("warnings", []).append("Kindle copy skipped: " + report["kindle_skipped"])
                         return report
-                    preferred_stem = (pinyin_title(src.stem) if romanize else src.stem) if batch else (pinyin_title(requested.stem) if romanize else requested.stem)
-                    report.update(copy_to_kindle(dest, device, name=book_filename(preferred_stem, suffix), replace_existing=replace_on_kindle, backup_folder=backup_folder))
+                    if planned:
+                        target_name, numbered = planned
+                    else:
+                        preferred = pinyin_title(requested.stem) if romanize else requested.stem
+                        target_name, numbered = book_filename(preferred, suffix), False
+                    report.update(copy_to_kindle(dest, device, name=target_name,
+                                  replace_existing=replace_on_kindle and not numbered, backup_folder=backup_folder))
                     if report.get("kindle_skipped"):
                         report.setdefault("warnings", []).append("Kindle copy skipped: " + report["kindle_skipped"])
                     else:

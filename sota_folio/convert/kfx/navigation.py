@@ -118,6 +118,19 @@ def kindle_math_variants(tree):
     return changed
 
 
+def illustration_count(nodes):
+    """An object fallback can repeat the same Kindle image in one figure."""
+    fallback = set()
+    for figure in nodes:
+        if kind(figure) != "figure":
+            continue
+        direct = {n.get("src") for n in figure if kind(n) == "img" and n.get("src")}
+        if direct:
+            fallback.update(n for obj in figure.iter() if kind(obj) == "object"
+                            for n in obj.iter() if kind(n) == "img" and n.get("src") in direct)
+    return sum(kind(n) in {"img", "svg"} and n not in fallback for n in nodes)
+
+
 def chapter_state(tree):
     body = tree.find("{*}body")
     nodes = list(visible_nodes(body))
@@ -231,6 +244,7 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
                 headings[fold(title)].add((path, heading.get("id", "")))
                 titles[path].append((title, heading.get("id", "")))
     repairs = 0
+    label_counts = Counter((filename, fold(title)) for filename, _, _, title in toc)
     for filename, node, attr, title in toc:
         target, fragment = resource(filename, node.get(attr))
         if target is None:
@@ -238,9 +252,18 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
         references.add(target)
         if target in states and states[target][2]:
             continue
-        if target in readable and (not fragment or fragment in states[target][3]):
-            continue
         candidates = headings.get(fold(title), set())
+        if target in readable and (not fragment or fragment in states[target][3]):
+            # A valid fragment can still be a duplicate of the preceding chapter.
+            # Only override an explicit heading with a unique, exact heading match.
+            if len(candidates) != 1 or label_counts[filename, fold(title)] != 1:
+                continue
+            wanted_path, wanted_anchor = next(iter(candidates))
+            current_heading = next((h for h in docs[target].iter() if kind(h) in HEADINGS
+                                    and (not fragment or h.get("id") == fragment)), None)
+            if (current_heading is None or fold(label(current_heading)) == fold(title)
+                    or (wanted_path == target and not wanted_anchor)):
+                continue
         if title.strip().casefold() in COVER_LABELS:
             cover_candidates = cover_paths & readable
             if len(cover_candidates) == 1:
@@ -345,11 +368,19 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
         "source_mathml_inline": math_layout["inline"],
         "source_mathml_display": math_layout["block"],
     }
-    samples = [(path, fold(states[path][0])) for path in dict.fromkeys(spine_paths) if path in readable]
+    samples = []
+    for path in dict.fromkeys(spine_paths):
+        if path not in readable or path == nav:
+            continue
+        nodes = list(visible_nodes(docs[path].find("{*}body")))
+        images = illustration_count(nodes)
+        links = sum(kind(n) == "a" and bool(n.get("href")) and resource(path, n.get("href"))[0] is not None
+                    for n in nodes)
+        samples.append((path, fold(states[path][0]), images, links))
     return report, samples
 
 
-def verify_navigation(roundtrip, details, source_samples, *,
+def verify_navigation(roundtrip, details, source_samples, *, expected_outline=None,
                       source_mathml_equations=0, source_mathml_inline=0, source_mathml_display=0):
     with ZipFile(roundtrip) as archive:
         package_path = ET.fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
@@ -392,23 +423,77 @@ def verify_navigation(roundtrip, details, source_samples, *,
         else:
             problems.append("The KFX writer did not emit a start-reading location.")
         bad = []
-        for (path, fragment), title, _, _ in read_navigation(archive, nav, ncx):
+        entries = read_navigation(archive, nav, ncx)
+        if expected_outline is not None and [(fold(e.label), e[2]) for e in entries] != expected_outline:
+            problems.append("The KFX contents order, labels or nesting changed.")
+        headings = defaultdict(set)
+        for path, tree in trees.items():
+            for h in visible_nodes(tree.find("{*}body")):
+                if kind(h) in HEADINGS:
+                    headings[fold(label(h))].add(path)
+        label_counts = Counter(fold(e.label) for e in entries)
+        for (path, fragment), title, _, _ in entries:
             if path is None:
                 continue
             state = documents.get(path)
             # Existing missing-section notices are reported by the shared cleanup.
             if state is None or not any(state[:2]) or fragment and fragment not in state[3]:
                 bad.append(title or path)
+            elif label_counts[fold(title)] == 1 and len(headings[fold(title)]) == 1 and path not in headings[fold(title)]:
+                problems.append(f"Contents destination differs from the unique heading: {title}")
         if bad:
             problems.append("Contents links have empty or unresolved targets: " + ", ".join(bad[:4]))
-        text = "".join(fold(state[0]) for state in documents.values())
+        from PIL import Image
+        from io import BytesIO
+        decoded, sections, broken = set(), [], []
+        for path, tree in trees.items():
+            if path == nav:
+                continue
+            images = links = 0
+            for node in visible_nodes(tree.find("{*}body")):
+                if kind(node) == "a" and node.get("href"):
+                    target, anchor = resource(path, node.get("href"))
+                    if target is not None:
+                        links += 1
+                        if target not in documents or (anchor and anchor not in documents[target][3]):
+                            broken.append(node.get("href"))
+                if kind(node) == "img":
+                    images += 1
+                    image, _ = resource(path, node.get("src", ""))
+                    if image not in decoded:
+                        decoded.add(image)
+                        try:
+                            with Image.open(BytesIO(archive.read(image))) as artwork:
+                                artwork.load()
+                        except (KeyError, OSError, ValueError, Image.DecompressionBombError):
+                            problems.append(f"Unreadable KFX illustration in {path}: {image}")
+            sections.append((fold(documents[path][0]), images, links))
+        if broken:
+            problems.append("Unresolved body links: " + ", ".join(broken[:4]))
         unverified = []
-        for path, source in source_samples:
-            if len(source) < 120:
+        cursor = 0
+        for path, source, *counts in source_samples:
+            expected_images, expected_links = counts or (0, 0)
+            if not source and not expected_images and not expected_links:
                 continue
             probes = [source[offset:offset + 32] for offset in (0, len(source) // 2, len(source) - 32)]
-            if sum(probe in text for probe in probes) < 2:
+            def matches(section):
+                text, images, links = section
+                if not source:
+                    return images >= expected_images and links >= expected_links
+                if len(source) < 120:
+                    return source in text
+                return sum(probe in text for probe in probes) >= 2
+            index = next((i for i in range(cursor, len(sections)) if matches(sections[i])), None)
+            if index is None:
                 unverified.append(PurePosixPath(path).name)
+                continue
+            cursor = index + 1
+            _, images, links = sections[index]
+            if images < expected_images:
+                problems.append(f"Illustrations in {path}: kept {images} of {expected_images}.")
+            if links < expected_links:
+                problems.append(f"Internal links in {path}: kept {links} of {expected_links}.")
         if unverified:
             problems.append("Some source sections could not be matched after KFX conversion: " + ", ".join(unverified[:4]))
     return problems

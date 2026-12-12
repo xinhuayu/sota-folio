@@ -123,8 +123,13 @@ def check_reviewed_epub_keeps_internal_doctype(root):
     assert validate_epub(original)['status'] == 'passed'
     _, _, blocks = load_book(original)
     block = next(block for block in blocks if block['text'] == 'First chapter text. 2026')
+    import pymupdf
+    pdf = root / 'reference.pdf'
+    with pymupdf.open() as document:
+        document.new_page().insert_text((72, 90), 'Revised chapter text. 2026')
+        document.save(pdf)
     report = dict(
-        epub=str(original), epub_sha256=digest(original), pdf=str(root / 'absent.pdf'),
+        epub=str(original), epub_sha256=digest(original), pdf=str(pdf), pdf_sha256=digest(pdf),
         findings=[dict(block_id=block['id'], decision='approved', verdict='supported',
                        before='First chapter text.', after='Revised chapter text.')],
     )

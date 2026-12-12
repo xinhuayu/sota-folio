@@ -61,10 +61,21 @@ def check_cover_transfer(root, device, portable):
             assert all(channel >= 240 for channel in thumb.getpixel((5, 5)))
             assert thumb.getpixel((thumb.width // 2, thumb.height // 2))[2] > 100
 
+        original_jpeg = target.read_bytes()
+        assert copy_to_kindle(source, device, name=book.name)['kindle_thumbnail'] == 'already present'
         target.write_bytes(b'previous thumbnail')
         repeated = copy_to_kindle(source, device, name=book.name)
-        assert repeated['kindle_already_present'] and repeated['kindle_thumbnail'] == 'already present'
+        assert repeated['kindle_already_present'] and 'differs' in repeated['kindle_thumbnail_warning']
         assert target.read_bytes() == b'previous thumbnail'
+        # Explicit replacement refreshes a stale cache only after verifying the book.
+        from sota_folio.kindle.transfer import _copy_mounted_thumbnail
+        with TemporaryDirectory() as tmp:
+            thumb = Path(tmp) / target.name
+            thumb.write_bytes(original_jpeg)
+            backups = Path(tmp) / 'backups'
+            assert _copy_mounted_thumbnail(thumb, book, sha256(source_bytes).hexdigest(), backups) == 'refreshed'
+            assert target.read_bytes() == original_jpeg
+            assert next(backups.rglob(target.name)).read_bytes() == b'previous thumbnail'
 
         with patch('sota_folio.kindle.transfer._copy_mounted_thumbnail', side_effect=OSError('cache write failed')):
             result = copy_to_kindle(source, device, name=book.name)

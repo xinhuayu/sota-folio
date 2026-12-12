@@ -22,6 +22,7 @@ APP_FILES = (
 )
 APP_TREES = ("sota_folio", "Licenses", "Source/boko", "Source/fonts")
 TESTS = (
+    "test_publisher_layout",
     "test_azw3_structure", "test_compact_azw3", "test_text_boundaries", "test_pdf_page_ranges",
     "test_kindle_transfer", "test_image_quality", "test_review_fixes", "test_scan_headings",
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",

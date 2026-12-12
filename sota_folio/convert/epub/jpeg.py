@@ -7,7 +7,7 @@ import base64, math, posixpath, re, xml.etree.ElementTree as ET
 from PIL import Image, ImageOps, ImageChops, ImageStat
 
 
-def convert_epub_images(source, destination, *, force=False):
+def convert_epub_images(source, destination, *, force=False, svg_only=False):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src, dest = Path(source).resolve(), Path(destination).resolve()
@@ -99,36 +99,81 @@ def convert_epub_images(source, destination, *, force=False):
 
     for item in list(manifest):
         media = item.get('media-type', '')
+        if svg_only and media != 'image/svg+xml':
+            continue
         if not media.startswith('image/') or media == 'image/jpeg':
             continue
         if item.get('id') in spine_ids:
             raise ValueError('Image documents directly in the EPUB spine need their original layout; use a reflowable EPUB.')
         old = resource(package_path, item.get('href'))
-        new = available_jpeg(old)
-        files[new] = jpeg_bytes(files[old], media, old)
+        if svg_only:
+            # KFX may package a raw SVG with no image type. Keep transparency
+            # and leave all existing raster images unchanged.
+            new = old + '.png'
+            while new in files:
+                new += '.png'
+            raster = raster_svg(files[old], old)
+            buf = BytesIO()
+            raster.save(buf, 'PNG')
+            files[new] = buf.getvalue()
+            metrics.append(dict(source=old, width=raster.width, height=raster.height))
+        else:
+            new = available_jpeg(old)
+            files[new] = jpeg_bytes(files[old], media, old)
         if new != old:
             del files[old]
         renamed[old] = new
         item.set('href', quote(posixpath.relpath(new, posixpath.dirname(package_path)), safe='/'))
-        item.set('media-type', 'image/jpeg')
+        item.set('media-type', 'image/png' if svg_only else 'image/jpeg')
 
     # Rasterize self-contained inline SVG as well as separately stored SVG images.
     for name, data in list(files.items()):
-        if not name.endswith(('.xhtml', '.html')):
+        if not name.lower().endswith(('.xhtml', '.html', '.htm')):
             continue
         tree = ET.fromstring(data)
         for parent in list(tree.iter()):
             for node in list(parent):
                 if node.tag != '{http://www.w3.org/2000/svg}svg':
                     continue
-                new = available_jpeg(posixpath.join(posixpath.dirname(package_path), f'inline-svg-{len(metrics)}.png'))
-                files[new] = jpeg_bytes(ET.tostring(node), 'image/svg+xml', name)
+                # Percentage-sized cover wrappers do not have a fixed viewport.
+                # Reuse the original raster rather than painting it on a default canvas.
+                if svg_only and len(node) == 1 and node[0].tag == '{http://www.w3.org/2000/svg}image':
+                    child = node[0]
+                    href = child.get('href') or child.get('{http://www.w3.org/1999/xlink}href', '')
+                    box = node.get('viewBox', '').split()
+                    if (box == ['0', '0', child.get('width'), child.get('height')]
+                            and not any(child.get(k) for k in ('x', 'y', 'transform', 'style', 'id', 'clip-path'))
+                            and resource(name, href) in files and not urlsplit(href).scheme
+                            and href.lower().endswith(('.jpeg', '.jpg', '.png', '.gif'))):
+                        attrs = {k: v for k, v in node.attrib.items() if k in {'id', 'class', 'style', 'width'}}
+                        attrs.update(src=href, alt=node.get('aria-label') or 'Illustration')
+                        image = ET.Element('{http://www.w3.org/1999/xhtml}img', attrs)
+                        image.tail = node.tail
+                        parent[list(parent).index(node)] = image
+                        continue
+                tail, node.tail = node.tail, None
+                path = posixpath.join(posixpath.dirname(package_path), f'inline-svg-{len(metrics)}.png')
+                if svg_only:
+                    new = path
+                    while new in files:
+                        new += '.png'
+                    raster = raster_svg(ET.tostring(node), name)
+                    buf = BytesIO()
+                    raster.save(buf, 'PNG')
+                    files[new] = buf.getvalue()
+                    metrics.append(dict(source=name, width=raster.width, height=raster.height))
+                else:
+                    new = available_jpeg(path)
+                    files[new] = jpeg_bytes(ET.tostring(node), 'image/svg+xml', name)
+                ident = 'raster-inline-' + str(len(metrics))
+                while any(item.get('id') == ident for item in manifest):
+                    ident += '-new'
                 ET.SubElement(manifest, '{http://www.idpf.org/2007/opf}item',
-                              {'id': 'jpeg-inline-' + str(len(metrics)), 'href': posixpath.relpath(new, posixpath.dirname(package_path)), 'media-type': 'image/jpeg'})
+                              {'id': ident, 'href': posixpath.relpath(new, posixpath.dirname(package_path)), 'media-type': 'image/png' if svg_only else 'image/jpeg'})
                 attrs = {k: v for k, v in node.attrib.items() if k in {'id', 'class', 'style', 'width', 'height'}}
-                attrs.update(src=posixpath.relpath(new, posixpath.dirname(name)), alt=''.join(node.itertext()).strip() or 'Original SVG illustration')
+                attrs.update(src=posixpath.relpath(new, posixpath.dirname(name)), alt=node.get('aria-label') or ''.join(node.itertext()).strip() or 'Original SVG illustration')
                 image = ET.Element('{http://www.w3.org/1999/xhtml}img', attrs)
-                image.tail = node.tail
+                image.tail = tail
                 index = list(parent).index(node)
                 parent.remove(node)
                 parent.insert(index, image)
@@ -143,7 +188,7 @@ def convert_epub_images(source, destination, *, force=False):
                 target = resource(name, value)
                 return 'url("' + posixpath.relpath(renamed[target], posixpath.dirname(name)) + '")' if target in renamed else match.group(0)
             files[name] = re.sub(r'url\(([^)]+)\)', css_url, value).encode('utf-8')
-        elif name.endswith(('.xhtml', '.html', '.ncx', '.xml', '.opf')):
+        elif name.endswith(('.xhtml', '.html', '.htm', '.ncx', '.xml', '.opf')):
             tree = ET.fromstring(data)
             for node in tree.iter():
                 for attr in ('href', 'src', '{http://www.w3.org/1999/xlink}href'):

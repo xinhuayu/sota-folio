@@ -140,7 +140,8 @@ def main():
             assert report["cover"]["pages_repaired"] == 1, report
             assert any("hidden-note" in warning for warning in report["link_warnings"]), report
             if title == "Introduction":
-                assert report["status"] == "passed" and report["navigation"]["contents_links_retargeted"], report
+                assert report["status"] == "needs review" and report["navigation"]["contents_links_retargeted"], report
+                assert all("Internal links" in issue for issue in report["navigation"]["issues"]), report
                 check_roundtrip(output, work)
             else:
                 assert report["status"] == "needs review" and report["navigation"]["issues"], report

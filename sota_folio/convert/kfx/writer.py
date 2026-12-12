@@ -16,7 +16,7 @@ from xml.sax.saxutils import quoteattr
 from zipfile import BadZipFile, ZipFile
 
 from sota_folio.convert.epub.repair import CONTAINER, OPF, parse_book_xml
-from sota_folio.convert.kfx.navigation import prepare_navigation, verify_navigation
+from sota_folio.convert.kfx.navigation import fold, prepare_navigation, verify_navigation
 from sota_folio.kindle.cover import THUMBNAIL_SIZE, bounded_cover, rgb
 from sota_folio.paths import RUNTIME_DIR
 
@@ -94,6 +94,40 @@ def _prepare_index(archive, package_path, package, nav, ncx, read_navigation, re
     package.find("{*}spine").set("toc", ident)
     return {posixpath.join(package_dir, href): ET.tostring(tree, encoding="utf-8", xml_declaration=True)}
 
+def _index_markers(data):
+    """Keep empty publisher index destinations attached to visible content."""
+    if b"index-creation" not in data:
+        return data
+    tree = ET.fromstring(data)
+    for parent in tree.iter():
+        leading = not (parent.text or "").strip()
+        for child in parent:
+            if ("index-creation" in child.get("class", "").split() and child.get("id")
+                    and child.tag.endswith("}span") and not len(child) and not child.text):
+                if leading and not parent.get("id") and parent.tag.endswith(("}p", "}span", "}div", "}li")):
+                    parent.set("id", child.attrib.pop("id"))
+                else:
+                    child.text = "\u200b"
+            if (child.tail or "").strip() or child.tag.endswith(("}img", "}br")) or "".join(child.itertext()).strip():
+                leading = False
+    return ET.tostring(tree, encoding="utf-8", xml_declaration=True)
+
+
+def _kfx_authors(package):
+    # The KFX backend uses only the first creator. Modify its private input only.
+    metadata = package.find("{*}metadata")
+    if metadata is None:
+        return
+    roles = {m.get("refines"): (m.text or "").strip() for m in metadata.findall("{*}meta")
+             if m.get("property") == "role"}
+    creators = metadata.findall("{*}creator")
+    names = list(dict.fromkeys((c.text or "").strip() for c in creators
+                 if roles.get("#" + c.get("id", ""), c.get(f"{{{OPF}}}role", "aut")) in ("aut", "author")
+                 and (c.text or "").strip()))
+    if names:
+        creators[0].text = " & ".join(names)
+
+
 def _prepare_epub(source, prepared):
     from sota_folio.convert.azw3.writer import read_navigation, resource
 
@@ -127,14 +161,19 @@ def _prepare_epub(source, prepared):
         navigation, source_samples = prepare_navigation(
             archive, package_path, package, replacements, _index_href, cover_paths
         )
+        _kfx_authors(package)
         replacements[package_path] = ET.tostring(package, encoding="utf-8", xml_declaration=True)
         for entry in archive.infolist():
             data = replacements.pop(entry.filename) if entry.filename in replacements else archive.read(entry)
             if data is not None:
+                if entry.filename.lower().endswith((".xhtml", ".html", ".htm")):
+                    data = _index_markers(data)
                 output.writestr(copy(entry), data)
         for filename, data in replacements.items():
             output.writestr(filename, data)
-        labels = [" ".join(entry.label.split()) for entry in read_navigation(archive, nav, ncx) if entry.label]
+        entries = read_navigation(archive, nav, ncx)
+        labels = [" ".join(entry.label.split()) for entry in entries if entry.label]
+        navigation["_outline"] = [(fold(entry.label), entry[2]) for entry in entries]
         return labels, navigation, source_samples, cover
 
 
@@ -324,6 +363,21 @@ def write_kfx(source, destination, work, *, high_quality_images=False):
 
     prepared = work / "kfx-source.epub"
     generated = work / "generated.kfx"
+    with ZipFile(source) as original:
+        has_svg = any(
+            re.search(rb"<(?:[\w.-]+:)?svg[\s/>]|image/svg\+xml", original.read(name), re.I)
+            for name in original.namelist() if name.lower().endswith((".opf", ".xhtml", ".html", ".htm"))
+        )
+    svg_warning = None
+    if has_svg:
+        from sota_folio.convert.epub.jpeg import convert_epub_images
+        rasterized = work / "kfx-raster.epub"
+        try:
+            convert_epub_images(source, rasterized, svg_only=True)
+        except (ValueError, RuntimeError, ET.ParseError, KeyError):
+            svg_warning = "SVG conversion was incomplete. Check original vector artwork on the reader."
+        else:
+            source = rasterized
     labels, navigation, source_samples, cover = _prepare_epub(source, prepared)
     source_entries = Counter(labels)
     # KFX encoding retains the source artwork. Lossy optimization is opt-in.
@@ -371,13 +425,15 @@ def write_kfx(source, destination, work, *, high_quality_images=False):
     try:
         _run("convert", "--quiet", generated, roundtrip)
         navigation["issues"] = verify_navigation(
-            roundtrip, details, source_samples,
+            roundtrip, details, source_samples, expected_outline=navigation.pop("_outline", None),
             source_mathml_equations=navigation["source_mathml_equations"],
             source_mathml_inline=navigation["source_mathml_inline"],
             source_mathml_display=navigation["source_mathml_display"],
         )
     except (ValueError, OSError, KeyError, AttributeError, ET.ParseError) as error:
         navigation["issues"] = ["Could not check the saved KFX reading order and links: " + str(error)]
+    if svg_warning:
+        navigation["issues"].append(svg_warning)
     result["navigation"] = navigation
     result["cover"] = cover
     try:
@@ -388,7 +444,7 @@ def write_kfx(source, destination, work, *, high_quality_images=False):
                 raise ValueError("The embedded cover is not a JPEG.")
     except (OSError, ValueError, KeyError, AttributeError, ET.ParseError, BadZipFile, Image.DecompressionBombError) as error:
         result["cover_warning"] = "Could not verify the saved KFX cover image: " + str(error)
-    if navigation["issues"] or missing or result.get("cover_warning"):
+    if navigation["issues"] or missing or link_warnings or result.get("cover_warning"):
         result["status"] = "needs review"
     shutil.copyfile(generated, destination)
     return result

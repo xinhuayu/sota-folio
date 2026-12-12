@@ -15,7 +15,7 @@ PDF conversions record source page references and OCR line positions in the EPUB
 
 The app first screens passages in context. It then checks selected findings against PDF pages and enlarged crops where it can locate the relevant line. Review the exact text and proposed replacement. Use a source image to check names, numbers, formulas, or doubtful corrections.
 
-Only approved text spans are applied. The app protects links and markup and flags layout problems, missing passages, and table issues for manual review. Saving creates a separate EPUB and checks the source hashes first. You can reopen a saved review and continue from unfinished work.
+Only approved text spans are applied. The app protects links and markup and flags layout problems, missing passages, and table issues for manual review. Saving creates a separate EPUB and checks both source hashes first. Keep the source PDF at its original location until you save. If it has moved, restore the same file before saving. You can reopen a saved review and continue from unfinished work.
 
 ## What is sent and stored
 

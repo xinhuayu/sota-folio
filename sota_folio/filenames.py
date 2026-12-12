@@ -49,6 +49,27 @@ def book_filename(stem, suffix, *, label="", number=1, limit=FILENAME_LIMIT):
     return stem + tail
 
 
+def plan_kindle_names(stems, suffix, limit=FILENAME_LIMIT):
+    """Reserve original names before allocating collision suffixes."""
+    stems = list(stems)
+    originals = [book_filename(s, suffix, limit=limit) for s in stems]
+    reserved = {name.casefold() for name in originals}
+    used, plan = set(), []
+    for stem, name in zip(stems, originals):
+        collision = name.casefold() in used
+        if collision:
+            number = 2
+            while True:
+                name = book_filename(stem, suffix, number=number, limit=limit)
+                if name.casefold() not in reserved:
+                    break
+                number += 1
+        used.add(name.casefold())
+        reserved.add(name.casefold())
+        plan.append((name, collision))
+    return plan
+
+
 def available_output(folder, stem, suffix, *, label=""):
     limit = folder_filename_limit(folder)
     number = 1

@@ -288,6 +288,40 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
         missing_repairs, missing_pages = recover_missing_resources(
             files, trees, package_path, pkg, nav_paths, indexes, reference
         )
+        # Legacy Adobe page maps can refer to pagination absent from this edition.
+        # Retain real print anchors. Never redirect many pages to one chapter start.
+        for item in list(manifest):
+            if item.get('media-type') != 'application/oebps-page-map+xml':
+                continue
+            name = reference(package_path, item.get('href'))
+            if name not in files:
+                continue
+            mapping = read_xml(files[name], name)
+            ids = {path: {n.get('id') for n in tree.iter()} for path,tree in trees.items()}
+            removed = 0
+            for page in list(mapping):
+                if tag(page) != 'page':
+                    continue
+                href = page.get('href','')
+                try:
+                    target = reference(name, href)
+                    anchor = unquote(urlsplit(href).fragment)
+                except ValueError:
+                    target = None
+                if target not in ids or (anchor and anchor not in ids[target]):
+                    mapping.remove(page)
+                    removed += 1
+            if removed:
+                if len(mapping):
+                    files[name] = ET.tostring(mapping, encoding='utf-8', xml_declaration=True)
+                else:
+                    spine = pkg.find('{*}spine')
+                    if spine.get('page-map') == item.get('id'):
+                        spine.attrib.pop('page-map',None)
+                    manifest.remove(item)
+                    files.pop(name)
+                stats['invalid_page_map_entries'] = stats.get('invalid_page_map_entries',0) + removed
+                warnings.append(f'Ignored {removed} invalid print page references in {name}.')
         repaired_links = repair_links(files, trees, nav_paths, indexes, reference, missing_pages)
         repairs = path_repairs + cover_repairs + missing_repairs + repaired_links
         for name in {issue['document'] for issue in repairs}:
@@ -348,4 +382,8 @@ def collection_title(title, author):
                          r"[（(](?:知名|著名|畅销|重磅|热销)[^（）()]{8,}[！!][）)]", title.strip())
     if match and match[1].strip() == author.strip() and author != "Unknown":
         return match[2].strip()
+    promo = re.fullmatch(r"(.+?)[（(]([^()（）]{20,}[！!])[）)](\s*[（(][^（）()]{1,30}丛书[）)])?", title.strip())
+    if (promo and author and author != "Unknown" and author in promo[2]
+            and re.search(r"畅销书|畅销榜|重磅新作", promo[2])):
+        return promo[1].strip() + (promo[3] or "")
     return title

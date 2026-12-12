@@ -93,6 +93,9 @@ def _span_text(spans):
             if any(chr(c) in text for c in SIMSUN_CODES):
                 spacing += sum(text.count(chr(c)) for c in SIMSUN_CODES)
                 text = text.translate(SIMSUN_CODES)
+        if font == "wingdings-nk" and text.strip() == "n":
+            text = "▪"
+            replacements += 1
         if font in {"wingdings", "wingdings-regular"}:
             replacements += sum(char in WINGDINGS_MARKERS for char in text)
             text = text.translate(WINGDINGS_TRANSLATION)

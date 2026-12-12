@@ -44,6 +44,12 @@ def validate_epub(path):
         if rootfile not in names:
             raise ValueError(f"The EPUB container points to a missing package: {rootfile}")
         opf = parse_member(rootfile)
+        manifest = opf.findall(".//{*}manifest/{*}item")
+        if len({item.get("id") for item in manifest}) != len(manifest):
+            raise ValueError("Duplicate manifest ID")
+        markup = {resource(rootfile, item.attrib["href"]) for item in manifest
+                  if item.get("media-type") in {"application/xhtml+xml", "text/html", "image/svg+xml"}
+                  and not urlsplit(item.attrib["href"]).scheme}
         items = {
             e.attrib["id"]: e.attrib for e in opf.findall(".//{*}manifest/{*}item")
         }
@@ -56,15 +62,18 @@ def validate_epub(path):
         documents = {
             n: parse_member(n)
             for n in names
-            if n.endswith((".xhtml", ".xml", ".opf", ".ncx"))
+            if n in markup or n.lower().endswith((".xhtml", ".xml", ".opf", ".ncx"))
         }
         ids = {
             name: {el.get("id") for el in root.iter()}
             for name, root in documents.items()
         }
         for name, root in documents.items():
+            anchors = [el.get("id") for el in root.iter() if el.get("id")]
+            if name in markup and len(set(anchors)) != len(anchors):
+                raise ValueError(f"Duplicate anchor in {name}")
             for e in root.iter():
-                for attr in ("href", "src"):
+                for attr in ("href", "src", "{http://www.w3.org/1999/xlink}href"):
                     ref = e.get(attr)
                     if not ref or urlsplit(ref).scheme or urlsplit(ref).netloc:
                         continue

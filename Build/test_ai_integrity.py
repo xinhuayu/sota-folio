@@ -138,6 +138,10 @@ def main():
         with ZipFile(untouched) as z:
             assert b'substantia11y' in z.read('OEBPS/book.xhtml')
         set_decision(report, repair['id'], True)
+        moved = pdf.rename(root / "moved.pdf")
+        must_fail(lambda: save_reviewed_copy(report, root / "blocked.epub"), "missing")
+        assert not (root / "blocked.epub").exists()
+        moved.rename(pdf)
         reviewed = root/'approved.epub'
         result = save_reviewed_copy(report, reviewed)
         assert result['approved_edits']==1

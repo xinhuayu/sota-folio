@@ -292,7 +292,8 @@ def restore_cover_links(files, trees, package_path, package, indexes, resolve):
             href = node.get("href")
             path, _ = target(document, href)
             roles = node.get(f"{{{EPUB}}}type", "").split() + node.get("type", "").split()
-            if path and ("cover" in roles or title(node) in COVER_LABELS and named_cover(path)):
+            if (path and ("cover" in roles or title(node) in COVER_LABELS and named_cover(path))
+                    or href.lower().startswith("kindle:embed:") and title(node) in COVER_LABELS):
                 candidates.append((document, node, "href"))
     for document, index in indexes.items():
         for point in index.findall(".//{*}navPoint"):
@@ -355,6 +356,8 @@ def restore_cover_links(files, trees, package_path, package, indexes, resolve):
         href = node.get(attribute, "")
         path, fragment = target(document, href)
         if not path:
+            if href.lower().startswith("kindle:embed:"):
+                broken.append((document, node, attribute, href, None))
             continue
         if not files.get(path) or (
             fragment and path in trees and not any(
@@ -363,7 +366,7 @@ def restore_cover_links(files, trees, package_path, package, indexes, resolve):
         ):
             broken.append((document, node, attribute, href, path))
     missing_ids = {node.get("id") for node, path in marked_images if path not in available_images}
-    missing_cover_paths = {path for _, _, _, _, path in broken if path not in files}
+    missing_cover_paths = {path for _, _, _, _, path in broken if path and path not in files}
     missing_ids.update(
         item.get("id") for item in manifest
         if item.get("media-type") in {"application/xhtml+xml", "text/html"}

@@ -792,7 +792,9 @@ def save_reviewed_copy(report, destination):
         raise ReviewError('Choose a new EPUB filename. Existing books and originals are never overwritten.')
     if digest(source) != report['epub_sha256']:
         raise ReviewError('The EPUB changed since this review. Start a new review.')
-    if Path(report['pdf']).exists() and digest(report['pdf']) != report['pdf_sha256']:
+    if not Path(report['pdf']).is_file():
+        raise ReviewError('The source PDF is missing. Restore it to its original location before saving.')
+    if digest(report['pdf']) != report['pdf_sha256']:
         raise ReviewError('The source PDF changed since this review. Start a new review.')
     files, trees, blocks = load_book(source)
     block_map = {b['id']: b for b in blocks}

@@ -90,7 +90,7 @@ class KindleUsb {
    output.Flush(true);if(total!=expected)throw new IOException("Original backup size mismatch; Kindle file kept.");
   }}finally{Marshal.FreeHGlobal(got);Marshal.ReleaseComObject(stream);}
  }
- static string ReplaceBook(string parent,string name,string oldId,string source,string expected,string backupRoot,string transferId,long oldSize){
+ static string ReplaceBook(string parent,string name,string oldId,string source,string expected,string backupRoot,string transferId,long oldSize,bool jpeg=false){
   if(System.String.IsNullOrWhiteSpace(backupRoot))throw new IOException("Choose a computer backup folder before replacing books.");
   if(System.String.IsNullOrEmpty(transferId))transferId=DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N");
   if(!Regex.IsMatch(transferId,@"\A[0-9]{8}-[0-9]{6}-[a-f0-9]{32}\z"))throw new IOException("Invalid Kindle transfer identifier.");
@@ -105,7 +105,7 @@ class KindleUsb {
    DeleteOne(oldId);removed=true;cache.Remove(parent);
    // Re-enumerate instead of querying a deleted WPD object, which can stall MTP.
    if(Children(parent).ContainsKey(name))throw new IOException("Original deletion was not confirmed.");
-   newId=Upload(parent,name,source);
+   newId=Upload(parent,name,source,jpeg);
    if(Name(newId)!=name||Size(newId)!=new FileInfo(source).Length||HashDevice(newId)!=expected)throw new IOException("Kindle replacement verification failed.");
    record("replaced and SHA256 verified");cache.Remove(parent);return backup;
   }catch(Exception error){
@@ -121,7 +121,7 @@ class KindleUsb {
       DeleteOne(present);
      }
     }
-    if(!originalPresent){string restored=Upload(parent,name,backup);if(HashDevice(restored)!=oldHash)throw new IOException("Restoration hash mismatch");}
+    if(!originalPresent){string restored=Upload(parent,name,backup,jpeg);if(HashDevice(restored)!=oldHash)throw new IOException("Restoration hash mismatch");}
     recovery=originalPresent?"Original retained":"Original restored";record("original retained or restored after transfer error");
    }catch(Exception restore){recovery="Check backup before retrying: "+restore.Message;record("transfer failed; backup retained for recovery");}}
    throw new IOException(error.Message+". "+recovery+". Permanent original backup: "+backup,error);
@@ -138,7 +138,7 @@ class KindleUsb {
    stream.Commit(0);string id;((DataObject)stream).GetObjectID(out id);return id;
   }finally{if(cookie!=IntPtr.Zero)Marshal.FreeCoTaskMem(cookie);if(stream!=null)Marshal.ReleaseComObject(stream);Marshal.ReleaseComObject(v);}
  }
- static string CopyThumbnail(string root, string local)
+ static string CopyThumbnail(string root, string local, string refreshBackup)
  {
     string name = Path.GetFileName(local);
     if (!Regex.IsMatch(name, @"\Athumbnail_[A-Za-z0-9_-]{1,100}_(EBOK|PDOC)_portrait\.jpg\z"))
@@ -169,10 +169,17 @@ class KindleUsb {
                 }
                 finally { Marshal.ReleaseComObject(folder); }
             }
-            if (Children(thumbnails).Keys.Contains(name, StringComparer.OrdinalIgnoreCase))
-                return "already present";
-
             string expected = HashFile(local);
+            string existing = Children(thumbnails).Keys.FirstOrDefault(k => System.String.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                string id = Children(thumbnails)[existing];
+                if (HashDevice(id) == expected) return "already present";
+                if (System.String.IsNullOrWhiteSpace(refreshBackup))
+                    throw new IOException("Existing Library cover differs. Kept it because replacement was not selected.");
+                ReplaceBook(thumbnails, existing, id, local, expected, refreshBackup, null, Size(id), true);
+                return "refreshed";
+            }
             string created = Upload(thumbnails, name, local, jpeg: true);
             try
             {
@@ -257,7 +264,7 @@ class KindleUsb {
     {
      if (request.thumbnail_book_sha256 != expected)
         throw new IOException("The KFX changed while preparing its cover.");
-     result["kindle_thumbnail"] = CopyThumbnail(root, request.thumbnail);
+     result["kindle_thumbnail"] = CopyThumbnail(root, request.thumbnail, request.replace_existing ? request.backup_folder : null);
     }
     catch (Exception error) { result["kindle_thumbnail_warning"] = error.Message; }
    }

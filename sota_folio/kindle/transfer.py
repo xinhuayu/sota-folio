@@ -211,7 +211,7 @@ def _copy_mounted_book(source, folder, name, replace_existing, backup_folder):
         return copy_to_folder(staged, folder, replace_existing=replace_existing, backup_folder=backup_folder)
 
 
-def _copy_mounted_thumbnail(thumbnail, book, expected_book_hash):
+def _copy_mounted_thumbnail(thumbnail, book, expected_book_hash, refresh_backup=None):
     if _hash(book) != expected_book_hash:
         raise OSError('The KFX changed while preparing its cover.')
     system = _io_path(book.parent.parent / 'system')
@@ -224,7 +224,12 @@ def _copy_mounted_thumbnail(thumbnail, book, expected_book_hash):
     try:
         output = target.open('xb')
     except FileExistsError:
-        return 'already present'
+        if _hash(target) == expected:
+            return 'already present'
+        if not refresh_backup:
+            raise OSError('Existing Library cover differs. Kept it because replacement was not selected.')
+        replace_in_folder(thumbnail, target, refresh_backup)
+        return 'refreshed'
     try:
         with output, thumbnail.open('rb') as source:
             shutil.copyfileobj(source, output)
@@ -271,7 +276,8 @@ def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_
             if thumbnail and result.get('kindle_verified'):
                 try:
                     result['kindle_thumbnail'] = _copy_mounted_thumbnail(
-                        thumbnail, Path(result['kindle_copy']), thumbnail_book_hash
+                        thumbnail, Path(result['kindle_copy']), thumbnail_book_hash,
+                        backup_folder if replace_existing else None
                     )
                 except OSError as error:
                     warning = str(error)

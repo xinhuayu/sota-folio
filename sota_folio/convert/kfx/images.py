@@ -143,7 +143,45 @@ def _high_quality_jpeg(data):
     return candidate
 
 
-def _optimize(data, high_quality):
+def _grayscale_image(data):
+    """Darken saturated lines on white paper while preserving neutral tones."""
+    with Image.open(BytesIO(data)) as source:
+        if source.format not in {"JPEG", "PNG"} or getattr(source, "is_animated", False):
+            return data
+        if source.mode in {"L", "LA", "1"}:
+            return optimize_image(data)
+        rgb = source.convert("RGB")
+        red, green, blue = rgb.split()
+        low = ImageChops.darker(red, ImageChops.darker(green, blue))
+        mono = Image.blend(rgb.convert("L"), low, .34)
+        if "A" in source.getbands() or "transparency" in source.info:
+            mono.putalpha(source.convert("RGBA").getchannel("A"))
+        options = {"optimize": True}
+        if source.getexif().get(274, 1) != 1:
+            orientation = Image.Exif()
+            orientation[274] = source.getexif()[274]
+            options["exif"] = orientation.tobytes()
+        for quality in (94 if max(source.size) < 500 else 91, 96):
+            if source.format == "JPEG":
+                options["quality"] = quality
+            stream = BytesIO()
+            mono.save(stream, source.format, **options)
+            result = stream.getvalue()
+            with Image.open(BytesIO(result)) as decoded:
+                decoded.load()
+                if decoded.size != source.size or decoded.mode != mono.mode:
+                    raise ValueError("Grayscale conversion changed image dimensions or mode.")
+                if source.format == "PNG":
+                    if decoded.tobytes() != mono.tobytes():
+                        raise ValueError("Grayscale PNG verification failed.")
+                    return result
+                diff = ImageChops.difference(mono, decoded)
+                if ImageStat.Stat(diff).rms[0] <= 3.3:
+                    return result
+        return data
+
+
+def _optimize(data, high_quality, grayscale=False):
     header, checksum, fields = _container(data)
     view = memoryview(data)
     output = bytearray(data[:header])
@@ -152,7 +190,24 @@ def _optimize(data, high_quality):
     for index, entity in enumerate(fields):
         body = view[entity.start:entity.start + entity.length]
         prefix = len(UNENCRYPTED_ENTITY)
-        if entity.kind == RAW_MEDIA and len(body) - prefix >= 8192:
+        if entity.kind == RAW_MEDIA and grayscale:
+            original = bytes(body[prefix:])
+            if original.startswith((JPEG, PNG)):
+                try:
+                    candidate = _grayscale_image(original)
+                except (OSError, ValueError, zlib.error, Image.DecompressionBombError) as error:
+                    if getattr(error, "winerror", None) is not None:
+                        raise
+                    candidate = original
+                if candidate != original:
+                    body = UNENCRYPTED_ENTITY + candidate
+                    edited[index] = body
+                    counts["grayscale_images"] += 1
+                else:
+                    counts["unchanged_images"] += 1
+            else:
+                counts["unchanged_images"] += 1
+        elif entity.kind == RAW_MEDIA and len(body) - prefix >= 8192:
             signature = bytes(body[prefix:prefix + 8])
             if signature.startswith((JPEG, PNG)):
                 original = bytes(body[prefix:])
@@ -188,7 +243,7 @@ def _optimize(data, high_quality):
     return output, counts
 
 
-def compress_kfx_images(source, destination, *, high_quality=False):
+def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False):
     """Save a verified smaller copy while retaining the original file."""
     source, destination = Path(source), Path(destination)
     if source.suffix.lower() != ".kfx" or destination.suffix.lower() != ".kfx":
@@ -199,10 +254,14 @@ def compress_kfx_images(source, destination, *, high_quality=False):
     report = {"output": str(destination), "original_bytes": len(original), "output_bytes": len(original),
               "jpeg_images": 0, "optimized_images": 0, "high_quality": high_quality, "warnings": []}
     try:
-        data, counts = _optimize(original, high_quality)
+        data, counts = _optimize(original, high_quality, grayscale)
     except UnsupportedKfx as error:
         report["skipped"] = str(error)
         return report
+    if grayscale:
+        report["grayscale_images"] = counts["grayscale_images"]
+        if counts["unchanged_images"]:
+            report["warnings"].append(f"{counts['unchanged_images']} media records retained unchanged, including already grayscale or unsupported images.")
     if len(data) >= len(original):
         report["skipped"] = "No smaller copy passed the image checks."
         return report

@@ -358,7 +358,7 @@ def _retry_contents_match(original, retry, work):
     except (ValueError, OSError, KeyError, AttributeError, ET.ParseError):
         return False
 
-def write_kfx(source, destination, work, *, high_quality_images=False):
+def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False):
     from PIL import Image
 
     prepared = work / "kfx-source.epub"
@@ -410,15 +410,20 @@ def write_kfx(source, destination, work, *, high_quality_images=False):
         "contents_entries_recovered": recovered,
         "link_warnings": link_warnings,
     }
-    if high_quality_images:
+    if high_quality_images or grayscale:
         from sota_folio.convert.kfx.images import compress_kfx_images
 
         compact = work / "kfx-optimized.kfx"
-        report = compress_kfx_images(generated, compact, high_quality=True)
+        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale)
         result["image_optimization"] = {
             "bytes_saved": report["original_bytes"] - report["output_bytes"],
             "jpeg_images": report["jpeg_images"], "lossless_images": report["optimized_images"],
         }
+        if grayscale:
+            result["image_optimization"]["grayscale_images"] = report.get("grayscale_images", 0)
+            result["image_warnings"] = report["warnings"]
+            if report.get("skipped"):
+                result["image_warnings"].append("Original images kept. " + report["skipped"])
         if not report.get("skipped"):
             generated = compact
     roundtrip = work / "verified-kfx.epub"

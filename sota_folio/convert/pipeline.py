@@ -52,6 +52,11 @@ def _convert_book(src,dest,cfg,force,report):
    report.update(convert(src,raw,{k:v for k,v in cfg.items() if k in FIELDS}))
   elif src.suffix.lower() in {'.mobi','.azw3','.azw','.prc'}:report.update(convert_mobi(src,raw,remove_watermark=False))
   else:report.update(write_document_epub(src,raw,promotions=cfg.get('remove_watermark',True)))
+  if cfg.get('equation_review') and src.suffix.lower()=='.epub' and dest.suffix.lower()=='.kfx':
+   from sota_folio.convert.kfx.equations import apply_review
+   raw=work/'equations.epub'
+   apply_review(src,raw,cfg['equation_review'])
+   report['repairs'].append({'kind':'reviewed_equations','count':len(cfg['equation_review'][1])})
   clean=work/'clean.epub';cleaned=clean_epub(raw,clean,reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
@@ -91,7 +96,8 @@ def _convert_book(src,dest,cfg,force,report):
    from sota_folio.convert.kfx.writer import write_kfx
    if any('Private-use' in w for w in cleaned.get('warnings',[])):
     raise ValueError('This EPUB needs embedded fonts for private symbols. Keep the EPUB to preserve those symbols.')
-   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False))
+   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",False))
+   report['warnings'].extend(report['validation'].get('image_warnings', []))
    if warning:=report['validation'].get('cover_warning'):
     report['warnings'].append(warning)
    navigation=report['validation']['navigation']

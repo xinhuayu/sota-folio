@@ -447,6 +447,43 @@ def test_kfx_image_optimization(root):
     assert book.read_bytes() == before
     for key in ('spine', 'toc'):
         assert inspect_kfx(book)[key] == inspect_kfx(output)[key]
+    from sota_folio.convert.kfx.images import _container, RAW_MEDIA, _grayscale_image
+    from sota_folio.convert.kfx.equations import candidates, replacement
+    alpha = BytesIO()
+    Image.new("RGBA", (18, 20), (25, 150, 230, 77)).save(alpha, "PNG")
+    mono = Image.open(BytesIO(_grayscale_image(alpha.getvalue())))
+    assert mono.mode == "LA" and mono.getchannel("A").getextrema() == (77, 77)
+    gray = root / "Grayscale.kfx"
+    summary = compress_kfx_images(book, gray, grayscale=True)
+    assert summary["grayscale_images"] and gray.stat().st_size < len(before)
+    def media(path):
+        data = path.read_bytes()
+        for e in _container(data)[2]:
+            if e.kind == RAW_MEDIA:
+                im = Image.open(BytesIO(data[e.start+21:e.start+e.length]))
+                im.load()
+                yield im.size, im.mode
+    assert all(mode in ("L", "LA") for size, mode in media(gray))
+    assert [size for size, mode in media(book)] == [size for size, mode in media(gray)]
+    assert inspect_kfx(book)["toc"] == inspect_kfx(gray)["toc"]
+    direct = root / "Direct grayscale.kfx"
+    convert_book(unoptimized, direct, {"optimize_images":False, "kfx_grayscale":True})
+    assert all(mode in ("L", "LA") for size, mode in media(direct))
+    with ZipFile(unoptimized) as z:
+        key = next(k for k, path in candidates(z) if path.endswith(".png"))
+    math = '<math display="block"><mfrac><mn>1</mn><mn>2</mn></mfrac></math>'
+    digest = hashlib.sha256(unoptimized.read_bytes()).digest()
+    result = convert_book(unoptimized, root / "Math.kfx", {"equation_review":(digest, {key:math})})
+    assert result["validation"]["navigation"]["source_mathml_display"] == 1, result
+    assert not result["validation"]["navigation"]["issues"]
+    assert replacement("x < y").text == "x < y"
+    for invalid in ("<script/>", "<math><mfrac><mn>3</mn></mfrac></math>"):
+        try:
+            replacement(invalid)
+        except ValueError:
+            continue
+        raise AssertionError("Unsafe or incomplete math accepted")
+    assert book.read_bytes() == before
     unknown = root / 'Unknown KFX.kfx'
     unknown.write_bytes(b'Something else')
     refused = root / 'No unknown copy.kfx'

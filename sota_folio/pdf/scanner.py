@@ -1,4 +1,5 @@
 """Scan detection, image cleanup, and offline OCR."""
+from sota_folio.cancellation import checkpoint, run_worker
 
 import json
 import os
@@ -52,6 +53,7 @@ def usable_scan_text(page, lines):
 
 
 def ocr_candidate(page):
+    checkpoint()
     if not any(scan_background(page, image) for image in page.get_image_info()):
         return False
     # Old OCR can contain hundreds of noise characters on a blank scan. A raw
@@ -61,6 +63,7 @@ def ocr_candidate(page):
 
 def layout_sensitive_scan(page):
     """Do not flatten dense scanned tables or sideways numeric layouts into prose."""
+    checkpoint()
     if not any(scan_background(page, image) for image in page.get_image_info()):
         return False
     rows = list(pdf_lines(page))
@@ -136,6 +139,7 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
             output.mkdir()
             scales = {}
             for p in batch:
+                checkpoint()
                 page = doc[p-1]
                 scale = min(2.7, 3200 / max(page.rect.width, page.rect.height))
                 scales[p] = scale
@@ -146,7 +150,7 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
                 image.save(images / f"{p}.png", compress_level=1)
             failed = False
             try:
-                subprocess.run([sys.executable, "-B", "-X", "utf8", "-m",
+                run_worker([sys.executable, "-B", "-X", "utf8", "-m",
                                 "sota_folio.pdf.paddle_worker", str(images), str(output)],
                                cwd=Path(__file__).resolve().parents[2], timeout=90 + 45*len(batch),
                                capture_output=True, check=True,
@@ -154,6 +158,7 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
             except (OSError, subprocess.SubprocessError):
                 failed = True
             for p in batch:
+                checkpoint()
                 try:
                     result = json.loads((output / f"{p}.json").read_text("utf8"))
                     counters = result["stats"]
@@ -251,6 +256,7 @@ def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_backgroun
             images.mkdir()
             scales = {}
             for p in batch:
+                checkpoint()
                 page = doc[p - 1]
                 scale = min(2.5, 3200 / max(page.rect.width, page.rect.height))
                 scales[p] = scale
@@ -261,7 +267,7 @@ def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_backgroun
                 else:
                     pix.save(images / f"{p}.png")
             try:
-                subprocess.run(
+                run_worker(
                     [
                         powershell,
                         "-NoProfile",
@@ -296,6 +302,7 @@ def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_backgroun
                     f"Local OCR timed out on PDF pages {batch[0]}–{batch[-1]}."
                 ) from error
             for p in batch:
+                checkpoint()
                 rows = json.loads(
                     (output / f"{p}.json").read_text(encoding="utf-8-sig")
                 )

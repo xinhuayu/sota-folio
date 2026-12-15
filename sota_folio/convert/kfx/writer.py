@@ -1,4 +1,5 @@
 """Offline export of reflowable EPUB to unencrypted Kindle KFX."""
+from sota_folio.cancellation import checked, run_worker
 
 import json
 import posixpath
@@ -163,7 +164,7 @@ def _prepare_epub(source, prepared):
         )
         _kfx_authors(package)
         replacements[package_path] = ET.tostring(package, encoding="utf-8", xml_declaration=True)
-        for entry in archive.infolist():
+        for entry in checked(archive.infolist()):
             data = replacements.pop(entry.filename) if entry.filename in replacements else archive.read(entry)
             if data is not None:
                 if entry.filename.lower().endswith((".xhtml", ".html", ".htm")):
@@ -183,7 +184,7 @@ def _run(*args, link_warnings=None):
     if not BOKO.is_file():
         raise FileNotFoundError("KFX needs the bundled boko writer. Extract the complete portable package.")
     try:
-        result = subprocess.run(
+        result = run_worker(
             [str(BOKO), *map(str, args)], cwd=BOKO.parent,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace", timeout=300,
@@ -323,7 +324,7 @@ def _retain_contents_anchors(source, destination, missing):
         if not replacements:
             return False
         with ZipFile(destination, "w") as retry:
-            for entry in archive.infolist():
+            for entry in checked(archive.infolist()):
                 data = replacements[entry.filename] if entry.filename in replacements else archive.read(entry)
                 retry.writestr(copy(entry), data)
     return True

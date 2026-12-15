@@ -1,4 +1,5 @@
 """Optional offline JPEG compatibility for EPUB resources and inline SVG."""
+from sota_folio.cancellation import checked
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZIP_DEFLATED
 from urllib.parse import urlsplit, urlunsplit, unquote, quote
@@ -97,7 +98,7 @@ def convert_epub_images(source, destination, *, force=False, svg_only=False):
             proposed = str(PurePosixPath(path).with_suffix('')) + f'-jpeg-{serial}.jpg'
         return proposed
 
-    for item in list(manifest):
+    for item in checked(list(manifest)):
         media = item.get('media-type', '')
         if svg_only and media != 'image/svg+xml':
             continue
@@ -127,7 +128,7 @@ def convert_epub_images(source, destination, *, force=False, svg_only=False):
         item.set('media-type', 'image/png' if svg_only else 'image/jpeg')
 
     # Rasterize self-contained inline SVG as well as separately stored SVG images.
-    for name, data in list(files.items()):
+    for name, data in checked(list(files.items())):
         if not name.lower().endswith(('.xhtml', '.html', '.htm')):
             continue
         tree = ET.fromstring(data)
@@ -178,7 +179,7 @@ def convert_epub_images(source, destination, *, force=False, svg_only=False):
                 parent.remove(node)
                 parent.insert(index, image)
         files[name] = ET.tostring(tree, encoding='utf-8', xml_declaration=True)
-    for name, data in list(files.items()):
+    for name, data in checked(list(files.items())):
         if name == package_path:
             continue
         if name.endswith('.css'):

@@ -1,4 +1,5 @@
 """Clean EPUB is the shared intermediate for offline book import and export."""
+from sota_folio.cancellation import checkpoint, ConversionCancelled
 from pathlib import Path
 import tempfile,shutil,json
 
@@ -10,11 +11,15 @@ def convert_book(source,destination,config=None,force=False):
  if dest.suffix.lower() not in {'.epub','.azw3','.kfx','.html','.htm','.md','.markdown'}:raise ValueError('Choose EPUB, AZW3, KFX, HTML or Markdown output.')
  report={'source':str(src),'destination':str(dest),'preflight':{'issues':[]},'repairs':[]}
  try:
+  checkpoint()
   preflight(src,cfg,report)
   if src.suffix.lower()=='.epub' and dest.suffix.lower()=='.kfx':
    from sota_folio.convert.kfx.writer import check_source_epub
    check_source_epub(src)
+  checkpoint()
   _convert_book(src,dest,cfg,force,report)
+ except ConversionCancelled:
+  raise
  except Exception as error:
   report['status']='failed'
   report['error']=str(error)
@@ -57,6 +62,7 @@ def _convert_book(src,dest,cfg,force,report):
    raw=work/'equations.epub'
    apply_review(src,raw,cfg['equation_review'])
    report['repairs'].append({'kind':'reviewed_equations','count':len(cfg['equation_review'][1])})
+  checkpoint()
   clean=work/'clean.epub';cleaned=clean_epub(raw,clean,fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
@@ -67,9 +73,11 @@ def _convert_book(src,dest,cfg,force,report):
    jpeg_clean=work/'jpeg.epub';image_result=convert_epub_images(clean,jpeg_clean)
    clean=jpeg_clean;report['jpeg_compatibility_images']=image_result['images_converted']
    report['warnings'].extend(image_result.get('warnings',[]))
+  checkpoint()
   covered=work/'covered.epub'
   epub_cover=prepare_epub_cover(clean,covered,_index_href,preserve_artwork=True)
   checked_epub=validate_epub(covered)
+  checkpoint()
   clean=covered
   if epub_cover['action']!='kept' or epub_cover.get('pages_repaired'):
    report['repairs'].append({'kind':'epub_cover',**epub_cover})
@@ -119,6 +127,9 @@ def _convert_book(src,dest,cfg,force,report):
    report['assets_folder']=exported.get('assets_folder')
    report['warnings'].extend(exported.get('warnings', []))
    report['validation']={'status':'passed','format':dest.suffix.lower(),'check':'exported from a validated EPUB'}
+  # HTML and Markdown commit their companion files inside export_epub.
+  if dest.suffix.lower() in {'.epub','.azw3','.kfx'}:
+   checkpoint()
   cover=report.get('validation',{}).get('cover')
   if dest.suffix.lower() in {'.azw3','.kfx'} and cover and (cover['action']!='kept' or cover.get('pages_repaired')):
    report['repairs'].append({'kind':'kindle_cover',**cover})

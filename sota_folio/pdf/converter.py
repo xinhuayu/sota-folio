@@ -1,4 +1,5 @@
 """Local conversion from PDF to EPUB or AZW3, and from EPUB to AZW3."""
+from sota_folio.cancellation import checked
 
 import argparse
 import hashlib
@@ -407,7 +408,7 @@ def duplicate_scan_crops(doc, candidates, language, engine="auto"):
     captures = []
     with fitz.open() as crops:
         scale = fitz.Matrix(2.5, 2.5)
-        for number, box, _ in candidates:
+        for number, box, _ in checked(candidates):
             page = doc[number - 1]
             # Small characters near a crop edge need surrounding words for OCR.
             clip = (box + (-65, -22, 65, 22)) & page.rect
@@ -684,7 +685,7 @@ def detect_book_language(source, engine="auto"):
         sample = sorted({1 + last * pct // 100 for pct in (0, 10, 25, 50, 75, 90, 100)})
         texts = []
         scanned = []
-        for p in sample:
+        for p in checked(sample):
             page = doc[p - 1]
             if ocr_candidate(page):
                 scanned.append(p)
@@ -1039,7 +1040,7 @@ def image_folio_boxes(page, p, observed, rows):
 
 def recurring_folios(doc, pages, cfg):
     runs = defaultdict(list)
-    for p in sorted(pages):
+    for p in checked(sorted(pages)):
         page = doc[p - 1]
         lines = sorted(page_lines(page, cfg), key=lambda l: l["y"])
         if len(lines) < 3:
@@ -1073,7 +1074,7 @@ def recurring_folios(doc, pages, cfg):
 
 def running_margins(doc, pages, cfg):
     candidates = defaultdict(lambda: defaultdict(list))
-    for p in sorted(pages):
+    for p in checked(sorted(pages)):
         page = doc[p - 1]
         height = page.rect.height
         lines = sorted(page_lines(page, cfg), key=lambda line: line["y"])
@@ -1871,10 +1872,10 @@ def write_pdf_epub(src, output, cfg):
         plates = set()
         if cfg.get("images", "retain") == "retain" and cfg.get("ocr") != "force":
             explicit = {r["page"] for r in cfg.get("figure_regions", [])}
-            plates = {p for p in pages - explicit if landscape_plate(doc[p - 1])}
+            plates = {p for p in checked(pages - explicit) if landscape_plate(doc[p - 1])}
         # Text extraction uses unrotated coordinates, while page margins use
         # the displayed dimensions. Normalize rotated prose in memory only.
-        for number in pages - plates - {r["page"] for r in cfg.get("figure_regions", [])}:
+        for number in checked(pages - plates - {r["page"] for r in cfg.get("figure_regions", [])}):
             page = doc[number - 1]
             if page.rotation in (90, 270) and page.get_text().strip():
                 page.remove_rotation()
@@ -2001,7 +2002,7 @@ def write_pdf_epub(src, output, cfg):
         if retain_images and not keep_full_page_scans:
             candidates = []
             explicit_pages = {region["page"] for region in cfg.get("figure_regions", [])}
-            for p in sorted(pages - plates):
+            for p in checked(sorted(pages - plates)):
                 page = doc[p - 1]
                 images = page.get_image_info(xrefs=True)
                 image_infos[p] = images
@@ -2062,7 +2063,7 @@ def write_pdf_epub(src, output, cfg):
         two_column_pages, artwork_pages, text_table_pages = [], [], []
         skipped_scan_pages, skipped_embedded_text_scan_pages = set(), []
         omitted_note_icons = 0
-        for p in sorted(pages):
+        for p in checked(sorted(pages)):
             page = doc[p - 1]
             lines = prepared_lines.pop(p) if p in prepared_lines else page_lines(page, cfg)
             if p in layout_image_pages or p in plates:

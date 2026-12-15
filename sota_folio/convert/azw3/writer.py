@@ -1,4 +1,5 @@
 """Convert reflowable EPUB books to KF8 with the bundled Python runtime."""
+from sota_folio.cancellation import checked
 
 import html
 import posixpath
@@ -458,7 +459,7 @@ class Chapters:
         return data[:start], fragment, data[end:], anchors, label
 
     def build(self, entries, title):
-        chapters = [self.chapter(path, index) for index, path in enumerate(self.paths)]
+        chapters = [self.chapter(path, index) for index, path in enumerate(checked(self.paths))]
         self.anchors = [chapter[3] for chapter in chapters]
 
         def link(match):
@@ -524,7 +525,7 @@ def write_kf8(dest, text, chunks, toc, flows, images, title, author, language, g
     text += b"".join(flows)
     raw_records = kf8._split_text_records(text)
     trailers = kf8._text_record_trailers(text)
-    text_records = [palmdoc_compress(record) + trailer for record, trailer in zip(raw_records, trailers)]
+    text_records = [palmdoc_compress(record) + trailer for record, trailer in checked(zip(raw_records, trailers))]
     ncx = kf8._build_ncx_indx(toc)
     guide_records = kf8._build_guide_indx(guides)
     layout = kf8._kf8_record_layout(len(text_records), len(images.records), len(ncx), len(guide_records))

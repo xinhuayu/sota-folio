@@ -1,4 +1,5 @@
 """Offline DOCX, plain-text, Markdown and local HTML imports into EPUB."""
+from sota_folio.cancellation import checked
 from pathlib import Path
 from zipfile import ZipFile,ZIP_DEFLATED
 from urllib.parse import urlsplit,unquote
@@ -210,7 +211,7 @@ def docx_document(path,assets,stats):
 
         def blocks(parent,target,part='word/document.xml'):
             lists=[]
-            for child in block_children(parent):
+            for child in checked(block_children(parent)):
                 name=child.tag.rsplit('}',1)[-1]
                 if name=='p':
                     node=paragraph(child,part);num=child.find('{'+W+'}pPr/{'+W+'}numPr')
@@ -286,7 +287,7 @@ def write_document_epub(source,dest,*,promotions=True):
         elif suffix=='.txt':
             tree=ET.Element(q('html'));ET.SubElement(tree,q('head'));body=ET.SubElement(tree,q('body'))
             from sota_folio.pdf.text import join_text
-            for block in re.split(r'\n\s*\n',content.replace('\r\n','\n').strip()):
+            for block in checked(re.split(r'\n\s*\n',content.replace('\r\n','\n').strip())):
                 value=''
                 for line in block.splitlines():value=join_text(value,line.strip(),english=not bool(re.search(r'[\u3400-\u9fff]',line)))
                 lines=block.splitlines()

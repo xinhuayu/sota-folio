@@ -17,6 +17,7 @@ from sota_folio.drop import INPUTS, install as install_drop, split_drop
 from sota_folio.reader.server import BrowserReader, EXTENSIONS as READER_FORMATS
 
 from sota_folio import __version__
+from sota_folio.cancellation import cancellable, ConversionCancelled
 
 APP_NAME = "Sōta Folio"
 
@@ -75,6 +76,24 @@ def main():
         font.nametofont(name, root=root) for name in ("TkDefaultFont", "TkTextFont")
     ]
     style = ttk.Style(root)
+    # Windows native button borders ignore custom fills. Keep the themed label and focus ring.
+    style.element_create("Cancel.border", "from", "clam", "Button.border")
+    style.layout("Cancel.TButton", [
+        ("Cancel.border", {"sticky": "nswe", "children": [
+            ("Button.focus", {"sticky": "nswe", "children": [
+                ("Button.padding", {"sticky": "nswe", "children": [
+                    ("Button.label", {"sticky": "nswe"})
+                ]})
+            ]})
+        ]})
+    ])
+    style.configure("Cancel.TButton", background="#963E39", foreground="#FFFFFF",
+                    bordercolor="#7D332F", lightcolor="#963E39", darkcolor="#963E39")
+    style.map("Cancel.TButton",
+              background=[("disabled", "#ECECEC"), ("pressed", "#642925"), ("active", "#80332F")],
+              foreground=[("disabled", "#595959"), ("!disabled", "#FFFFFF")],
+              bordercolor=[("disabled", "#BDBDBD")],
+              lightcolor=[("disabled", "#ECECEC")], darkcolor=[("disabled", "#ECECEC")])
     style.configure("TNotebook.Tab", padding=(10, 5))
     panel = ttk.Frame(root)
     panel.grid(sticky="nsew")
@@ -147,6 +166,7 @@ def main():
     status = tk.StringVar(value="Drop books here or choose files. Originals are kept.")
     result = queue.SimpleQueue()
     stop_requested = threading.Event()
+    cancel_requested = threading.Event()
     outcomes = []
     busy = False
 
@@ -267,12 +287,17 @@ def main():
 
     def run_batch(inputs, process_book):
         for index, src in enumerate(inputs):
-            if stop_requested.is_set():
+            if stop_requested.is_set() or cancel_requested.is_set():
                 result.put(("stopped", inputs[index:]))
                 return
             result.put(("started", index))
             try:
-                result.put(("finished", (src, process_book(src), None)))
+                with cancellable(cancel_requested):
+                    report = process_book(src)
+                result.put(("finished", (src, report, None)))
+            except ConversionCancelled:
+                result.put(("cancelled", inputs[index:]))
+                return
             except Exception as error:  # One failed book should not stop the batch.
                 message = str(error)
                 if getattr(error, "conversion_report", None):
@@ -414,7 +439,9 @@ def main():
         )
         details.grid(row=1, column=0, sticky="nsew", padx=8)
         for src, report, error in outcomes:
-            if report is None and error is None:
+            if isinstance(error, ConversionCancelled):
+                details.insert("end", f"{src}\nCancelled\n\n")
+            elif report is None and error is None:
                 details.insert("end", f"{src}\nNot run · Batch stopped\n\n")
             elif report is None:
                 details.insert("end", f"{src}\nFailed · {error}\n\n")
@@ -466,10 +493,13 @@ def main():
                 row = str(value)
                 queue_view.set(row, "state", activity)
                 queue_view.see(row)
-                status.set(
-                    f"{activity} {value + 1} of {len(inputs)} · {inputs[value].name}"
-                )
-            elif event == "stopped":
+                if not stop_requested.is_set():
+                    status.set(f"{activity} {value + 1} of {len(inputs)} · {inputs[value].name}")
+            elif event in ("cancelled", "stopped"):
+                if event == "cancelled":
+                    queue_view.set(str(len(outcomes)), "state", "Cancelled")
+                    outcomes.append((value[0], None, ConversionCancelled()))
+                    value = value[1:]
                 for src in value:
                     queue_view.set(str(len(outcomes)), "state", "Not run")
                     outcomes.append((src, None, None))
@@ -484,6 +514,8 @@ def main():
                 outcomes.append(value)
                 progress.configure(value=len(outcomes))
         busy = False
+        cancel_button.grid_remove()
+        convert_button.grid()
         stop_button.grid_remove()
         status_area.grid_configure(columnspan=2)
         menu_bar.entryconfigure("Convert", state="normal")
@@ -504,19 +536,25 @@ def main():
         update_options()
         job = "Compression" if activity == "Compressing" else "Conversion"
         if len(outcomes) > 1:
-            failed = sum(report is None and error is not None for _, report, error in outcomes)
+            cancelled = sum(isinstance(error, ConversionCancelled) for _, _, error in outcomes)
+            failed = sum(report is None and error is not None for _, report, error in outcomes) - cancelled
             stopped = sum(report is None and error is None for _, report, error in outcomes)
             skipped = sum(bool(report and report.get("skipped")) for _, report, _ in outcomes)
-            saved = len(outcomes) - failed - skipped - stopped
+            saved = len(outcomes) - failed - skipped - stopped - cancelled
             summary = f"Saved {saved} of {len(outcomes)} books"
             if skipped:
                 summary += f" · {skipped} skipped"
+            if cancelled:
+                summary += f" · {cancelled} cancelled"
             if stopped:
                 summary += f" · {stopped} not run"
             status.set(f"{summary} · {failed} failed")
             show_batch_results(outcomes, f"{job} results")
             return
         _, report, error = outcomes[0]
+        if isinstance(error, ConversionCancelled) or (report is None and error is None):
+            status.set(f"{job} cancelled. No output saved.")
+            return
         if report is None:
             status.set(f"{job} failed.")
             messagebox.showerror(f"{job} failed", error, parent=root)
@@ -552,6 +590,11 @@ def main():
         status.set(status_text)
         outcomes.clear()
         stop_requested.clear()
+        cancel_requested.clear()
+        if activity == "Converting":
+            convert_button.grid_remove()
+            cancel_button.state(["!disabled"])
+            cancel_button.grid()
         reset_queue(inputs)
         if len(inputs) > 1:
             status_area.grid_configure(columnspan=1)
@@ -833,6 +876,10 @@ def main():
                     "Not specified (OCR off)" if book_tag == "und"
                     else next(name for name, code in LANGUAGES.items() if code == book_tag)
                 )
+            if device is not None and cancel_requested.is_set():
+                report["kindle_skipped"] = "Cancelled after local save. No Kindle copy started."
+                report.setdefault("warnings", []).append(report["kindle_skipped"])
+                return report
             if device is not None:
                 from sota_folio.kindle.transfer import copy_to_kindle
                 try:
@@ -1148,11 +1195,18 @@ def main():
     def close():
         if busy:
             messagebox.showinfo(
-                "Books are processing", "Wait for the current batch to finish.", parent=root
+                "Books are processing", "Use Cancel conversion during conversion, or wait for processing to finish.", parent=root
             )
         else:
             reader.close()
             root.destroy()
+
+    def cancel_conversion():
+        cancel_requested.set()
+        stop_requested.set()
+        cancel_button.state(["disabled"])
+        stop_button.state(["disabled"])
+        status.set("Cancelling… Any Kindle copy already underway will finish safely.")
 
     def stop_batch():
         stop_requested.set()
@@ -1315,6 +1369,9 @@ def main():
     ttk.Label(output_frame, textvariable=output_hint, wraplength="260p").grid(row=0, column=1, sticky="w")
     convert_button = ttk.Button(output_frame, text="Convert and save…", command=start_conversion, state="disabled")
     convert_button.grid(row=0, column=2, padx=(12, 0))
+    cancel_button = ttk.Button(output_frame, text="Cancel conversion", style="Cancel.TButton", command=cancel_conversion)
+    cancel_button.grid(row=0, column=2, padx=(12, 0))
+    cancel_button.grid_remove()
     ttk.Label(output_frame, text="Choose the save location next. Source files stay untouched.").grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
     settings_frame = ttk.LabelFrame(panel, text="3. Optional settings", padding=12)

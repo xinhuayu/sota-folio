@@ -1,4 +1,5 @@
 """Optimize image payloads in standalone KFX files from the bundled writer."""
+from sota_folio.cancellation import checked
 
 from collections import Counter
 from hashlib import sha1
@@ -187,7 +188,7 @@ def _ink_edits(data, fields, cover):
 
     prefix = len(UNENCRYPTED_ENTITY)
     changes = {}
-    for index, image in enumerate(fields):
+    for index, image in enumerate(checked(fields)):
         if not index or image.kind != RAW_MEDIA or image.length < 8192:
             continue
         record = fields[index - 1]
@@ -213,7 +214,7 @@ def _gray_artwork_edits(data, fields, cover):
 
     prefix = len(UNENCRYPTED_ENTITY)
     changes = {}
-    for i, image in enumerate(fields):
+    for i, image in enumerate(checked(fields)):
         if not i or image.kind != RAW_MEDIA or image.length < 8192 or fields[i-1].kind != 164:
             continue
         record = fields[i-1]
@@ -270,7 +271,7 @@ def _optimize(data, high_quality, grayscale=False, *, ink_cover=None, gray_cover
     if gray_cover is not None:
         edited = _gray_artwork_edits(data, fields, gray_cover)
         counts["grayscale_images"] = sum(fields[i].kind == RAW_MEDIA for i in edited)
-    for index, entity in enumerate(fields):
+    for index, entity in enumerate(checked(fields)):
         body = view[entity.start:entity.start + entity.length]
         prefix = len(UNENCRYPTED_ENTITY)
         if ink_cover is not None or gray_cover is not None:

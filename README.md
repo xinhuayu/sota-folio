@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.0
+# Sōta Folio 1.0.1
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -15,6 +15,8 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 3. Drop files from Windows Explorer onto the main window or click **Choose files**, choose your output format, and click **Convert and save**. KFX is selected by default for Kindle. Choose EPUB for an editable ebook or optional AI review.
 
 The large drop area at the bottom doubles as a file picker. Once you select books, it shows the queue and conversion progress. Drop more files onto the queue to add them to a waiting batch. Duplicate paths are ignored. **Clear** empties the selection. A drop after a completed job starts a new selection. Drop existing KFX books separately to choose a compression mode and output folder.
+
+**Cancel conversion** stops the current conversion and skips the remaining queue. Completed books stay saved. If a Kindle transfer has already started, it finishes safely. To finish only the current book in a batch, choose **Stop after current book**.
 
 The ZIP includes Python, the conversion tools and the OCR models. Conversion runs locally without an API key. Extract the entire folder so the app can find the models.
 

@@ -1,4 +1,5 @@
 """Local source preflight and conversion reports."""
+from sota_folio.cancellation import checkpoint
 
 import json
 import tempfile
@@ -32,6 +33,7 @@ def preflight(source, config, report):
             if document.is_repaired:
                 report["preflight"]["issues"].append({"message": "The PDF reader rebuilt a damaged cross-reference table."})
             for number in range(start, end + 1):
+                checkpoint()
                 page = document[number - 1]
                 invalid = INVALID_CHAR.findall(page.get_text())
                 if invalid:

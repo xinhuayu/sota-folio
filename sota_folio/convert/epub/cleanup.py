@@ -1,4 +1,5 @@
 """Reader-friendly EPUB cleanup; conservative promotion and paragraph repair rules."""
+from sota_folio.cancellation import checked
 from pathlib import Path,PurePosixPath
 from zipfile import ZipFile,ZIP_DEFLATED
 from urllib.parse import urlsplit,unquote
@@ -205,7 +206,7 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
     if src==dest:raise ValueError('Save the cleaned EPUB as a separate file.')
     stats={};warnings=[]
     with ZipFile(src) as archive:
-        files={n:archive.read(n) for n in archive.namelist() if not n.endswith('/')}
+        files={n:archive.read(n) for n in checked(archive.namelist()) if not n.endswith('/')}
         package_path, pkg = open_package(files, stats, warnings)
         manifest = pkg.find('{*}manifest')
         if manifest is None or pkg.find('{*}spine') is None:
@@ -222,7 +223,7 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
                     files[path] = ET.tostring(ncx, encoding='utf-8', xml_declaration=True)
         items = list(manifest)
         trees = {}
-        for item in items:
+        for item in checked(items):
             path = reference(package_path, item.get('href', ''))
             if item.get('media-type') in {'application/xhtml+xml', 'text/html'} and path in files:
                 trees[path] = read_xml(files[path], path, stats)
@@ -250,7 +251,7 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
                 repair_symbols(tree, path, stats, warnings)
             if stats.get('portable_bullets'):
                 warnings.append(f"Restored {stats['portable_bullets']} portable list marker(s).")
-            for path,data in list(files.items()):
+            for path,data in checked(list(files.items())):
                 if path.lower().endswith(('.svg','.ncx')) and (PRIVATE.search(data.decode('utf8','ignore')) or b'&#' in data):
                     graphic = parse_book_xml(data,path,stats)
                     if PRIVATE.search(text(graphic)):
@@ -260,7 +261,7 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
         if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
         removed_images=set();remaining=set();empty_docs=set()
-        for name,tree in trees.items():
+        for name,tree in checked(trees.items()):
             before=stats.get('promotional_blocks_removed',0)
             removed_images.update(reference(name,url) for url in clean_tree(tree,reader=reader,join=join,promotions=promotions,keep_fonts=keep_fonts,stats=stats) if url)
             body=tree.find('{*}body')
@@ -298,13 +299,13 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
             if short != title.text:
                 title.text = short
                 stats['collection_title_cleaned'] = 1
-        for item in items:
+        for item in checked(items):
             path=reference(package_path,item.get('href'))
             if item.get('media-type')=='text/css' and path in files:
                 css=clean_css(files[path].decode('utf-8-sig'),reader,keep_fonts)
                 files[path]=css.encode('utf-8')
                 for url in re.findall(r'url\([\s\'"]*([^\)\'"\s]+)',css):remaining.add(reference(path,url))
-        for item in items:
+        for item in checked(items):
             path=reference(package_path,item.get('href'));font=PurePosixPath(path).suffix.lower() in FONT_EXT
             if reader and not keep_fonts and font or path in removed_images-remaining and 'cover-image' not in item.get('properties','').split():
                 manifest.remove(item);files.pop(path,None)

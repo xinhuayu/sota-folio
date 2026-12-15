@@ -1,4 +1,5 @@
 """Export a clean EPUB to portable HTML or Markdown with retained illustrations."""
+from sota_folio.cancellation import checkpoint
 from pathlib import Path
 from zipfile import ZipFile
 from urllib.parse import urlsplit,unquote,quote
@@ -138,17 +139,20 @@ def export_epub(source,destination,*,asset_stem=None):
   if name=='blockquote':
    return anchor+'\n'.join('> '+line if line else '>' for line in md_flow(node,depth).splitlines())+'\n\n'
   return anchor+(node.text or '')+''.join(md_block(c,depth)+(c.tail or '') for c in node)
+ checkpoint()
  created=False
  try:
   if markdown:
    import json
    content='---\ntitle: '+json.dumps(title,ensure_ascii=False)+'\nauthor: '+json.dumps(author,ensure_ascii=False)+'\n---\n\n'+'\n'.join(md_block(n) for n in out)
    if assets_folder is not None:
+    checkpoint()
     assets_folder.mkdir(exist_ok=False);created=True
     for name,data in assets.values():(assets_folder/name).write_bytes(data)
   else:
    import html5lib
    content='<!doctype html>\n'+html5lib.serialize(root,tree='etree',quote_attr_values='always',omit_optional_tags=False)
+  checkpoint()
   with staged_book(dest,False,warnings) as temporary:temporary.write_text(content,encoding='utf-8')
  except Exception:
   if created:

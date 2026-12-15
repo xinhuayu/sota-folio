@@ -31,9 +31,9 @@ OCR runs offline. Optional AI review is a separate step that requires a key and 
 
 ## Sōta Folio in use
 
-Select the image to enlarge it. The queue shows a scanned PDF and an EPUB converted together. The PDF settings show how to include pages 1–12 and start OCR on page 3.
+[Open the full-size screenshots](https://raw.githubusercontent.com/xinhuayu/sota-folio/6a3bad840b79ebb68bef216ce37ce4f13ce6c79b/docs/images/sota-folio-in-use.png). The queue shows a scanned PDF and an EPUB converted together. The PDF settings show how to include pages 1–12 and start OCR on page 3.
 
-[![Sōta Folio converting a scanned PDF and an EPUB to KFX, with Auto, Windows OCR and PaddleOCR choices, page ranges, Adaptive Ink and optional AI review](docs/images/sota-folio-in-use.png)](docs/images/sota-folio-in-use.png)
+[![Sōta Folio converting a scanned PDF and an EPUB to KFX, with Auto, Windows OCR and PaddleOCR choices, page ranges, Adaptive Ink and optional AI review](https://raw.githubusercontent.com/xinhuayu/sota-folio/6a3bad840b79ebb68bef216ce37ce4f13ce6c79b/docs/images/sota-folio-in-use.png)](https://raw.githubusercontent.com/xinhuayu/sota-folio/6a3bad840b79ebb68bef216ce37ce4f13ce6c79b/docs/images/sota-folio-in-use.png)
 
 ## What it does
 

@@ -31,9 +31,9 @@ OCR runs offline. Optional AI review is a separate step that requires a key and 
 
 ## Sōta Folio in use
 
-[Open the full-size screenshots](https://raw.githubusercontent.com/xinhuayu/sota-folio/6a3bad840b79ebb68bef216ce37ce4f13ce6c79b/docs/images/sota-folio-in-use.png). The queue shows a scanned PDF and an EPUB converted together. The PDF settings show how to include pages 1–12 and start OCR on page 3.
+[Open the full-size screenshots](https://raw.githubusercontent.com/xinhuayu/sota-folio/5f27ea18100098530457676e3d4234988677901c/docs/images/sota-folio-in-use.png). The queue shows a scanned PDF and an EPUB converted together. The PDF settings show how to include pages 1–12 and start OCR on page 3.
 
-[![Sōta Folio converting a scanned PDF and an EPUB to KFX, with Auto, Windows OCR and PaddleOCR choices, page ranges, Adaptive Ink and optional AI review](https://raw.githubusercontent.com/xinhuayu/sota-folio/6a3bad840b79ebb68bef216ce37ce4f13ce6c79b/docs/images/sota-folio-in-use.png)](https://raw.githubusercontent.com/xinhuayu/sota-folio/6a3bad840b79ebb68bef216ce37ce4f13ce6c79b/docs/images/sota-folio-in-use.png)
+[![Sōta Folio converting a scanned PDF and an EPUB to KFX, with Auto, Windows OCR and PaddleOCR choices, page ranges, Adaptive Ink and optional AI review](https://raw.githubusercontent.com/xinhuayu/sota-folio/5f27ea18100098530457676e3d4234988677901c/docs/images/sota-folio-in-use.png)](https://raw.githubusercontent.com/xinhuayu/sota-folio/5f27ea18100098530457676e3d4234988677901c/docs/images/sota-folio-in-use.png)
 
 ## What it does
 
@@ -88,7 +88,7 @@ Choose **Tools → Open browser reader** or **Preview in browser** after a conve
 For a quick check without opening the converter, double-click **Open Sota Folio Reader.cmd**. You can also pass a book path in PowerShell. Leave the command window open while reading. Press Enter or Ctrl+C in that window to stop the local reader.
 
 ```powershell
-& ".\Open Sota Folio Reader.cmd" "C:\path\to\book.epub"
+& ".\Open Sota Folio Reader.cmd" "C:\path\to\input.epub"
 ```
 
 **Contents** shows chapter links with their nesting. **Pages** shows print page links when the book supplies them and lets you go to a percentage of the book. Use **Previous**, **Next**, or the arrow keys to turn pages. **Search** looks for words within the open book. Under **Aa**, adjust font size, line spacing, and page color or load a local font. The reader remembers your position on this computer.

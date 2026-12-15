@@ -8,6 +8,7 @@ from statistics import median
 from typing import NamedTuple
 import re
 import struct
+import tempfile
 import zlib
 
 from PIL import Image, ImageChops, ImageStat, JpegImagePlugin
@@ -181,16 +182,45 @@ def _grayscale_image(data):
         return data
 
 
-def _optimize(data, high_quality, grayscale=False):
+def _ink_edits(data, fields, cover):
+    from .ink import compress_drawing, png_descriptor
+
+    prefix = len(UNENCRYPTED_ENTITY)
+    changes = {}
+    for index, image in enumerate(fields):
+        if not index or image.kind != RAW_MEDIA or image.length < 8192:
+            continue
+        record = fields[index - 1]
+        if record.kind != 164 or data[image.start+prefix:image.start+prefix+2] != JPEG:
+            continue
+        descriptor = png_descriptor(data[record.start+prefix:record.start+record.length],
+                                    record.identifier, cover)
+        if descriptor is None:
+            continue
+        try:
+            candidate = compress_drawing(data[image.start+prefix:image.start+image.length])
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+        if candidate:
+            changes[index - 1] = UNENCRYPTED_ENTITY + descriptor
+            changes[index] = UNENCRYPTED_ENTITY + candidate
+    return changes
+
+
+def _optimize(data, high_quality, grayscale=False, *, ink_cover=None):
     header, checksum, fields = _container(data)
     view = memoryview(data)
     output = bytearray(data[:header])
-    edited = {}
+    edited = _ink_edits(data, fields, ink_cover) if ink_cover is not None else {}
     counts = Counter()
+    if ink_cover is not None:
+        counts["ink_images"] = len(edited) // 2
     for index, entity in enumerate(fields):
         body = view[entity.start:entity.start + entity.length]
         prefix = len(UNENCRYPTED_ENTITY)
-        if entity.kind == RAW_MEDIA and grayscale:
+        if ink_cover is not None:
+            body = edited.get(index, body)
+        elif entity.kind == RAW_MEDIA and grayscale:
             original = bytes(body[prefix:])
             if original.startswith((JPEG, PNG)):
                 try:
@@ -243,7 +273,7 @@ def _optimize(data, high_quality, grayscale=False):
     return output, counts
 
 
-def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False):
+def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False, adaptive_ink=False):
     """Save a verified smaller copy while retaining the original file."""
     source, destination = Path(source), Path(destination)
     if source.suffix.lower() != ".kfx" or destination.suffix.lower() != ".kfx":
@@ -254,7 +284,15 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
     report = {"output": str(destination), "original_bytes": len(original), "output_bytes": len(original),
               "jpeg_images": 0, "optimized_images": 0, "high_quality": high_quality, "warnings": []}
     try:
-        data, counts = _optimize(original, high_quality, grayscale)
+        cover = None
+        if adaptive_ink:
+            from .writer import inspect_kfx
+            if grayscale or high_quality:
+                raise ValueError("Choose one KFX image mode.")
+            _container(original)
+            before = inspect_kfx(source)
+            cover = before["metadata"].get("cover_image") or ""
+        data, counts = _optimize(original, high_quality, grayscale, ink_cover=cover)
     except UnsupportedKfx as error:
         report["skipped"] = str(error)
         return report
@@ -266,7 +304,15 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
         report["skipped"] = "No smaller copy passed the image checks."
         return report
     report.update(counts, output_bytes=len(data))
+    if adaptive_ink:
+        # Boko determines the input format by extension. The atomic staging
+        # path ends in .tmp, so validate the same bytes under a KFX filename.
+        with tempfile.TemporaryDirectory() as folder:
+            check = Path(folder) / "verified.kfx"
+            check.write_bytes(data)
+            after = inspect_kfx(check)
+            if any(before[key] != after[key] for key in ("spine", "toc", "metadata")):
+                raise ValueError("Adaptive Ink verification failed. The original book was kept.")
     with staged_book(destination, False, report["warnings"]) as staged:
         staged.write_bytes(data)
     return report
-

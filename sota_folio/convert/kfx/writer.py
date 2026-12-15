@@ -358,7 +358,7 @@ def _retry_contents_match(original, retry, work):
     except (ValueError, OSError, KeyError, AttributeError, ET.ParseError):
         return False
 
-def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False):
+def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False, adaptive_ink=False):
     from PIL import Image
 
     prepared = work / "kfx-source.epub"
@@ -410,15 +410,17 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         "contents_entries_recovered": recovered,
         "link_warnings": link_warnings,
     }
-    if high_quality_images or grayscale:
+    if high_quality_images or grayscale or adaptive_ink:
         from sota_folio.convert.kfx.images import compress_kfx_images
 
         compact = work / "kfx-optimized.kfx"
-        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale)
+        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale, adaptive_ink=adaptive_ink)
         result["image_optimization"] = {
             "bytes_saved": report["original_bytes"] - report["output_bytes"],
             "jpeg_images": report["jpeg_images"], "lossless_images": report["optimized_images"],
         }
+        if adaptive_ink:
+            result["image_optimization"]["ink_images"] = report.get("ink_images", 0)
         if grayscale:
             result["image_optimization"]["grayscale_images"] = report.get("grayscale_images", 0)
             result["image_warnings"] = report["warnings"]

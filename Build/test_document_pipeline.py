@@ -484,6 +484,37 @@ def test_kfx_image_optimization(root):
             continue
         raise AssertionError("Unsafe or incomplete math accepted")
     assert book.read_bytes() == before
+    from sota_folio.convert.kfx.ink import compress_drawing
+    drawing = Image.new("L", (800, 860), 255)
+    pen = ImageDraw.Draw(drawing)
+    for x in range(8, 780, 13):
+        pen.line((x, 20, x+12, 840), fill=x % 210, width=2)
+    pen.line((30, 5, 750, 5), fill=229)
+    artwork = root / "ink.jpg"
+    drawing.save(artwork, quality=99)
+    reduced = compress_drawing(artwork.read_bytes())
+    assert reduced and len(reduced) < artwork.stat().st_size
+    with Image.open(BytesIO(reduced)) as result:
+        assert result.size == drawing.size and result.convert("L").getpixel((55, 5)) < 255
+    for protected in (Image.new("RGB", drawing.size, "orange"), Image.linear_gradient("L")):
+        stream = BytesIO()
+        protected.save(stream, "JPEG")
+        assert compress_drawing(stream.getvalue()) is None
+    html = root / "Illustrations.html"
+    html.write_text('<h1>Chapter</h1><p>Text with a drawing.</p><img src="ink.jpg" alt="Lines"/>', encoding="utf8")
+    baseline = root / "Lines.kfx"
+    convert_book(html, baseline)
+    direct_ink = root / "Direct ink.kfx"
+    data = convert_book(html, direct_ink, {"kfx_adaptive_ink":True})
+    assert data["validation"]["image_optimization"]["ink_images"] == 1, data
+    compact = root / "Ink.kfx"
+    assert compress_kfx_images(baseline, compact, adaptive_ink=True)["ink_images"] == 1
+    assert compact.stat().st_size < baseline.stat().st_size
+    assert [size for size, mode in media(baseline)] == [size for size, mode in media(compact)]
+    assert inspect_kfx(baseline)["metadata"] == inspect_kfx(compact)["metadata"]
+    unchanged = root / "Already optimized.kfx"
+    assert compress_kfx_images(compact, unchanged, adaptive_ink=True)["skipped"]
+    assert not unchanged.exists()
     unknown = root / 'Unknown KFX.kfx'
     unknown.write_bytes(b'Something else')
     refused = root / 'No unknown copy.kfx'

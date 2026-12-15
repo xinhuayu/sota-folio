@@ -96,7 +96,7 @@ def _convert_book(src,dest,cfg,force,report):
    from sota_folio.convert.kfx.writer import write_kfx
    if any('Private-use' in w for w in cleaned.get('warnings',[])):
     raise ValueError('This EPUB needs embedded fonts for private symbols. Keep the EPUB to preserve those symbols.')
-   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",False))
+   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",False),adaptive_ink=cfg.get("kfx_adaptive_ink",False))
    report['warnings'].extend(report['validation'].get('image_warnings', []))
    if warning:=report['validation'].get('cover_warning'):
     report['warnings'].append(warning)

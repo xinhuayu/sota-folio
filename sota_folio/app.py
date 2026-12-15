@@ -13,6 +13,7 @@ from PIL import Image, ImageTk
 
 from sota_folio.filenames import plan_kindle_names, available_output, book_filename, folder_filename_limit, pinyin_title
 from sota_folio.paths import LOGO_PATH
+from sota_folio.drop import INPUTS, install as install_drop, split_drop
 from sota_folio.reader.server import BrowserReader, EXTENSIONS as READER_FORMATS
 
 APP_NAME = "Sōta Folio"
@@ -27,6 +28,7 @@ LANGUAGES = {
 DEFAULT_KINDLE_FORMAT = "KFX"
 LOSSLESS_IMAGES = "Lossless (default)"
 JPEG_COMPATIBILITY = "JPEG compatibility (all images)"
+KFX_ADAPTIVE_INK = "Adaptive Ink (KFX)"
 KFX_GRAYSCALE = "Grayscale (KFX)"
 KFX_JPEG_OPTIMIZATION = "High-quality JPEG (KFX)"
 COMPRESS_MENU_LABEL = "Compress AZW3 images…"
@@ -139,7 +141,7 @@ def main():
     legacy_backup_folder = downloads / "Ebook Converter Kindle backups"
     backup_folder = legacy_backup_folder if legacy_backup_folder.is_dir() else downloads / "Sota Folio Kindle backups"
     kindle_backup_folder = tk.StringVar(value=str(backup_folder))
-    status = tk.StringVar(value="Choose books or documents to begin. Originals are kept.")
+    status = tk.StringVar(value="Drop books here or choose files. Originals are kept.")
     result = queue.SimpleQueue()
     stop_requested = threading.Event()
     outcomes = []
@@ -148,12 +150,12 @@ def main():
     def update_options():
         image_values = (LOSSLESS_IMAGES, JPEG_COMPATIBILITY)
         if output_format.get() == DEFAULT_KINDLE_FORMAT:
-            image_values += (KFX_JPEG_OPTIMIZATION, KFX_GRAYSCALE)
+            image_values += (KFX_JPEG_OPTIMIZATION, KFX_GRAYSCALE, KFX_ADAPTIVE_INK)
         if image_mode.get() not in image_values:
             image_mode.set(LOSSLESS_IMAGES)
         image_menu.configure(values=image_values, state="disabled" if busy else "readonly")
         image_summary = {LOSSLESS_IMAGES: "Lossless images", JPEG_COMPATIBILITY: "JPEG images",
-                         KFX_GRAYSCALE: "Grayscale images", KFX_JPEG_OPTIMIZATION: "High-quality JPEG optimization"}[image_mode.get()]
+                         KFX_ADAPTIVE_INK: "Adaptive Ink", KFX_GRAYSCALE: "Grayscale images", KFX_JPEG_OPTIMIZATION: "High-quality JPEG optimization"}[image_mode.get()]
         settings_summary.set(" · ".join(["Reader formatting" if reader_formatting.get() else "Source styling",
                                         image_summary, "Roman-letter names" if use_pinyin.get() else "Source names"]))
         output_hint.set({"EPUB": "EPUB for KOReader and other EPUB readers", "AZW3": "AZW3 for Kindle · PalmDOC by default", "KFX": "KFX for the built-in Kindle reader · default", "HTML": "One HTML file with embedded illustrations", "Markdown": "Markdown text with a separate illustrations folder"}.get(output_format.get(), ""))
@@ -176,29 +178,63 @@ def main():
         kindle_replace_option.state(["!disabled" if copy_after_conversion.get() and not busy else "disabled"])
 
     def choose_books(source_type=None, target_format=None):
-        nonlocal sources
         if source_type:
             filetypes = [("MOBI / KF8 books", ("*.mobi", "*.azw3", "*.azw", "*.prc"))] if source_type == "MOBI" else [(f"{source_type} files", f"*.{source_type.lower()}")]
         else:
-            filetypes = [("Books and documents", ("*.pdf", "*.epub", "*.mobi", "*.azw3", "*.azw", "*.prc", "*.docx", "*.txt", "*.md", "*.markdown", "*.html", "*.htm"))]
+            filetypes = [("Books and documents", tuple("*" + ext for ext in INPUTS))]
         chosen = filedialog.askopenfilenames(
             parent=root,
             title=f"Choose {source_type or 'book or document'} files",
             filetypes=filetypes,
         )
         if chosen:
-            sources = tuple(Path(name) for name in chosen)
             if target_format:
                 output_format.set(target_format)
-            selection.set(
-                str(sources[0])
-                if len(sources) == 1
-                else f"{len(sources)} files selected"
-            )
-            reset_queue(sources)
-            update_options()
-            status.set(f"{len(sources)} ready to convert.")
-            convert_button.state(["!disabled"])
+            outcomes.clear()
+            select_books(tuple(Path(name) for name in chosen))
+
+    def select_books(paths):
+        nonlocal sources
+        if busy:
+            return
+        sources = tuple(dict.fromkeys(paths))
+        selection.set(str(sources[0]) if len(sources) == 1 else
+                      f"{len(sources)} files selected" if sources else "")
+        reset_queue(sources)
+        update_options()
+        status.set(f"{len(sources)} ready to convert." if sources else "Drop books here or choose files.")
+        convert_button.state(["!disabled" if sources else "disabled"])
+        clear_button.state(["!disabled" if sources else "disabled"])
+
+    def receive_drop(names):
+        if busy or root.grab_current() is not None:
+            return
+        books, kfx, skipped = split_drop(names)
+        if books and kfx:
+            messagebox.showinfo("Separate KFX books", "Drop KFX files separately for compression. "
+                                "Drop other books together for conversion.", parent=root)
+            return
+        if skipped:
+            messagebox.showinfo("Some items were skipped",
+                                f"Skipped {len(skipped)} folders, unavailable or unsupported files.\n"
+                                + "\n".join(p.name for p in skipped[:5]), parent=root)
+        if kfx:
+            menu = drop_menu
+            menu.delete(0, "end")
+            label = "Compress KFX book" if len(kfx) == 1 else f"Compress {len(kfx)} KFX books"
+            menu.add_command(label=label, state="disabled")
+            menu.add_separator()
+            add_kfx_modes(menu, kfx)
+            try:
+                menu.tk_popup(*root.winfo_pointerxy())
+            finally:
+                menu.grab_release()
+            return
+        if books:
+            # A finished job starts a fresh selection on the next drop.
+            pending = sources if not outcomes else ()
+            outcomes.clear()
+            select_books(pending + books)
 
     def reset_queue(inputs):
         queue_view.delete(*queue_view.get_children())
@@ -251,6 +287,8 @@ def main():
                 else:
                     change = "No size change"
                 detail = (f"{report['jpeg_images']} existing JPEG images recompressed at high quality" if report.get("high_quality") else f"{report['jpeg_images']} PNG or SVG images converted to JPEG")
+                if "ink_images" in report:
+                    detail = f"{report['ink_images']} drawings compressed with Adaptive Ink"
                 if "grayscale_images" in report:
                     detail = f"{report['grayscale_images']} images processed in grayscale mode"
             else:
@@ -289,6 +327,8 @@ def main():
         optimized = report.get("validation", {}).get("image_optimization")
         if optimized and optimized["bytes_saved"]:
             summary += f"\nKFX images · Saved {display_size(optimized['bytes_saved'])}"
+            if "ink_images" in optimized:
+                summary += f" · Adaptive Ink processed {optimized['ink_images']} drawings"
         recovered = report.get("validation", {}).get("contents_entries_recovered", 0)
         if recovered:
             summary += f"\nContents entries recovered · {recovered}"
@@ -428,6 +468,7 @@ def main():
         tools_menu.entryconfigure(JPEG_MENU_LABEL, state="normal")
         tools_menu.entryconfigure(QUALITY_MENU_LABEL, state="normal")
         choose_button.state(["!disabled"])
+        clear_button.state(["!disabled" if sources else "disabled"])
         pinyin_option.state(["!disabled"])
         kindle_option.state(["!disabled"])
         kindle_replace_option.state(["!disabled"])
@@ -481,7 +522,7 @@ def main():
         tools_menu.entryconfigure(COMPRESS_MENU_LABEL, state="disabled")
         tools_menu.entryconfigure(JPEG_MENU_LABEL, state="disabled")
         tools_menu.entryconfigure(QUALITY_MENU_LABEL, state="disabled")
-        for control in (choose_button, format_menu, language_menu, scan_option, pinyin_option, watermark_option, reader_option, join_option, image_menu, kindle_option, kindle_replace_option, start_page_entry, end_page_entry, ocr_start_entry, advanced_pdf_button, convert_button):
+        for control in (choose_button, clear_button, format_menu, language_menu, scan_option, pinyin_option, watermark_option, reader_option, join_option, image_menu, kindle_option, kindle_replace_option, start_page_entry, end_page_entry, ocr_start_entry, advanced_pdf_button, convert_button):
             control.state(["disabled"])
         status.set(status_text)
         outcomes.clear()
@@ -711,6 +752,7 @@ def main():
         clean_watermark = remove_watermark.get()
         clean_reader = reader_formatting.get()
         jpeg_images = image_mode.get() == JPEG_COMPATIBILITY
+        adaptive_ink = image_mode.get() == KFX_ADAPTIVE_INK
         grayscale_kfx = image_mode.get() == KFX_GRAYSCALE
         optimize_kfx_jpegs = image_mode.get() == KFX_JPEG_OPTIMIZATION
         join_fragments = join_broken_paragraphs.get()
@@ -740,7 +782,7 @@ def main():
                 stem = pinyin_title(src.stem) if romanize else src.stem
                 dest = available_output(dest, stem, suffix)
             source = local_path(src)
-            config = {"azw3_text_compression": text_compression, "remove_watermark": clean_watermark, "reader_formatting": clean_reader, "join_broken_paragraphs": join_fragments, "jpeg_compatibility": jpeg_images, "kfx_high_quality_images": optimize_kfx_jpegs, "kfx_grayscale": grayscale_kfx}
+            config = {"azw3_text_compression": text_compression, "remove_watermark": clean_watermark, "reader_formatting": clean_reader, "join_broken_paragraphs": join_fragments, "jpeg_compatibility": jpeg_images, "kfx_high_quality_images": optimize_kfx_jpegs, "kfx_grayscale": grayscale_kfx, "kfx_adaptive_ink": adaptive_ink}
             if equation_review:
                 config["equation_review"] = equation_review
             if source.suffix.lower() == ".pdf":
@@ -783,10 +825,10 @@ def main():
         start_job(sources, convert_one, "Converting",
                   "Checking sources and converting locally. Scanned books may take several minutes.")
 
-    def start_kfx_compression(high_quality=False, grayscale=False):
+    def start_kfx_compression(high_quality=False, grayscale=False, adaptive_ink=False, inputs=None):
         if busy:
             return
-        inputs = tuple(Path(p) for p in filedialog.askopenfilenames(
+        inputs = inputs or tuple(Path(p) for p in filedialog.askopenfilenames(
             parent=root, title="Choose KFX books to compress", filetypes=[("KFX books", "*.kfx")]
         ))
         if not inputs:
@@ -805,7 +847,7 @@ def main():
             from sota_folio.pdf.converter import local_path
 
             return compress_kfx_images(local_path(source), local_path(folder / source.name),
-                                       high_quality=high_quality, grayscale=grayscale)
+                                       high_quality=high_quality, grayscale=grayscale, adaptive_ink=adaptive_ink)
 
         start_job(inputs, compress_one, "Compressing",
                   "Checking and optimizing KFX images. Only smaller copies are saved.")
@@ -1094,7 +1136,7 @@ def main():
             "with readable text when possible and crops detected artwork or unreadable "
             "areas. Turn on Keep full-page scans alongside text to keep the full scans.\n\n"
             "Tools → Open browser reader opens local EPUB, AZW3 and unencrypted KFX. Preview in browser is also available after saving a book. Use Contents, Pages or Search to inspect it.\n\n"
-            "Tools → Compress KFX images saves only smaller copies of KFX created by this app. Choose lossless, high-quality JPEG or grayscale. Contents, text and image dimensions are preserved.\n\n"
+            "Tools → Compress KFX images saves only smaller copies of KFX created by this app. Choose lossless, high-quality JPEG, grayscale or Adaptive Ink. Adaptive Ink reduces eligible grayscale JPEG drawings to 8 or 16 shades, leaving color artwork and covers alone. Contents, text and image dimensions are preserved.\n\n"
             "Tools → Compress AZW3 images makes smaller copies of existing, DRM-free "
             "AZW3 books. The results show the space saved for each book.\n\n"
             "Tools → JPEG compatibility for AZW3 makes separate copies with PNG and SVG "
@@ -1183,9 +1225,14 @@ def main():
     tools_menu.add_command(label="Review equation images (EPUB to KFX)…", command=review_equations)
     tools_menu.add_separator()
     kfx_tools = tk.Menu(tools_menu, tearoff=False)
-    kfx_tools.add_command(label="Lossless compression…", command=start_kfx_compression)
-    kfx_tools.add_command(label="High-quality JPEG compression…", command=lambda: start_kfx_compression(high_quality=True))
-    kfx_tools.add_command(label="Grayscale all images and covers…", command=lambda: start_kfx_compression(grayscale=True))
+    def add_kfx_modes(menu, inputs=None):
+        for label, mode in (("Lossless compression…", {}), ("High-quality JPEG compression…", {"high_quality": True}),
+                            ("Grayscale all images and covers…", {"grayscale": True}),
+                            ("Adaptive Ink for line drawings…", {"adaptive_ink": True})):
+            menu.add_command(label=label, command=lambda options=mode: start_kfx_compression(inputs=inputs, **options))
+
+    drop_menu = tk.Menu(root, tearoff=False)
+    add_kfx_modes(kfx_tools)
     tools_menu.add_cascade(label="Compress KFX images", menu=kfx_tools)
     tools_menu.add_command(label=COMPRESS_MENU_LABEL, command=start_compression)
     tools_menu.add_command(label=JPEG_MENU_LABEL, command=lambda: start_compression(jpeg_compatibility=True))
@@ -1214,13 +1261,16 @@ def main():
     else:
         ttk.Label(heading_frame, text=APP_NAME, font=("Segoe UI", 18, "bold")).pack(anchor="w")
         ttk.Label(heading_frame, text="Convert, clean up and prepare books for your reader.").pack(anchor="w", pady=(3, 0))
-    input_frame = ttk.LabelFrame(panel, text="1. Choose books or documents", padding=12)
+    input_frame = ttk.LabelFrame(panel, text="1. Drop books or choose files", padding=12)
     input_frame.grid(row=1, column=0, columnspan=2, sticky="ew")
     input_frame.columnconfigure(0, weight=1)
     ttk.Entry(input_frame, textvariable=selection, state="readonly", width=1).grid(row=0, column=0, sticky="ew", padx=(0, 10))
     choose_button = ttk.Button(input_frame, text="Choose files…", command=choose_books)
     choose_button.grid(row=0, column=1)
-    ttk.Label(input_frame, text="PDF · EPUB · MOBI / AZW3 / AZW / PRC · Word (.docx) · TXT · Markdown · HTML").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+    clear_button = ttk.Button(input_frame, text="Clear", command=lambda: select_books(()), state="disabled")
+    clear_button.grid(row=0, column=2, padx=(8, 0))
+    input_hint = ttk.Label(input_frame, text="PDF · EPUB · MOBI / KF8 · DOCX · TXT · Markdown · HTML   |   Drop KFX separately to compress", wraplength="470p")
+    input_hint.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
     output_frame = ttk.LabelFrame(panel, text="2. Choose output", padding=12)
     output_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 12))
     output_frame.columnconfigure(1, weight=1)
@@ -1265,10 +1315,10 @@ def main():
     images_row = ttk.Frame(text_tab)
     images_row.grid(row=3, column=0, sticky="w")
     ttk.Label(images_row, text="Images").pack(side="left", padx=(0, 12))
-    image_menu = ttk.Combobox(images_row, textvariable=image_mode, values=(LOSSLESS_IMAGES, JPEG_COMPATIBILITY, KFX_JPEG_OPTIMIZATION, KFX_GRAYSCALE), state="readonly", width=32)
+    image_menu = ttk.Combobox(images_row, textvariable=image_mode, values=(LOSSLESS_IMAGES, JPEG_COMPATIBILITY, KFX_JPEG_OPTIMIZATION, KFX_GRAYSCALE, KFX_ADAPTIVE_INK), state="readonly", width=32)
     image_menu.pack(side="left")
     image_menu.bind("<<ComboboxSelected>>", lambda event: update_options())
-    ttk.Label(text_tab, text="Lossless keeps image detail. JPEG compatibility converts PNG and SVG.\nKFX grayscale includes charts, photos and covers. Check color-coded legends.", wraplength="450p").grid(row=4, column=0, sticky="w", pady=(8, 0))
+    ttk.Label(text_tab, text="Lossless keeps image detail. JPEG compatibility converts PNG and SVG.\nGrayscale includes covers. Adaptive Ink targets black-and-white drawings.", wraplength="450p").grid(row=4, column=0, sticky="w", pady=(8, 0))
 
     range_row = ttk.Frame(pdf_tab)
     range_row.grid(row=0, column=0, sticky="w")
@@ -1337,6 +1387,12 @@ def main():
     root.geometry(f"{min(max(root.winfo_reqwidth(), root.winfo_pixels('560p')), root.winfo_screenwidth()-80)}x{min(max(root.winfo_reqheight(), root.winfo_pixels('500p')), root.winfo_screenheight()-100)}")
     root.bind("<Destroy>", stop_display_updates)
     root.protocol("WM_DELETE_WINDOW", close)
+    try:
+        install_drop(root, receive_drop)
+    except (OSError, AttributeError):
+        input_frame.configure(text="1. Choose books or documents")
+        input_hint.configure(text="PDF · EPUB · MOBI / AZW3 / AZW / PRC · DOCX · TXT · Markdown · HTML")
+        status.set("Drag and drop unavailable. Use Choose files.")
     choose_button.focus_set()
     root.mainloop()
 

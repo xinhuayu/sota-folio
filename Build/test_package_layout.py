@@ -51,8 +51,8 @@ def test_file_drop():
             kernel.GlobalUnlock.argtypes = [ptr]
             user.GetAncestor.argtypes = [ptr, ct.c_uint]
             user.GetAncestor.restype = ptr
-            user.SendMessageW.argtypes = [ptr, ct.c_uint, ct.c_size_t, ct.c_ssize_t]
-            user.SendMessageW.restype = ct.c_ssize_t
+            user.PostMessageW.argtypes = [ptr, ct.c_uint, ct.c_size_t, ct.c_ssize_t]
+            user.PostMessageW.restype = ct.c_ssize_t
             hwnd = user.GetAncestor(root.winfo_id(), 2)
             names = tuple(map(str, files))
             payload = struct.pack("<5I", 20, 0, 0, 0, 1) + ("\0".join(names) + "\0\0").encode("utf-16le")
@@ -62,8 +62,18 @@ def test_file_drop():
                 assert address
                 ct.memmove(address, payload, len(payload))
                 kernel.GlobalUnlock(block)
-                user.SendMessageW(hwnd, 0x233, block, 0)
-                root.update_idletasks()
+                assert user.PostMessageW(hwnd, 0x233, block, 0)
+            # Pump real posted messages inside Tcl, as Explorer does.
+            # A synchronous SendMessage bypasses the critical thread transition.
+            def finish():
+                if len(received) >= 2:
+                    root.quit()
+                else:
+                    root.after(25, finish)
+            finish()
+            timeout = root.after(4000, root.quit)
+            root.mainloop()
+            root.after_cancel(timeout)
             assert received == [names, names]
         finally:
             root.destroy()

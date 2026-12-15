@@ -107,7 +107,7 @@ def main():
                 height=ui_fonts[0].metrics("linespace") * 2 + root.winfo_pixels("6p")
             )
             queue_view.column("state", width=root.winfo_pixels("82p"))
-            root.minsize(root.winfo_pixels("500p"), root.winfo_pixels("460p"))
+            root.minsize(root.winfo_pixels("500p"), min(root.winfo_pixels("460p"), root.winfo_screenheight()-80))
         scale_timer = root.after(500, refresh_display_scale)
 
     def stop_display_updates(event):
@@ -237,6 +237,14 @@ def main():
             select_books(pending + books)
 
     def reset_queue(inputs):
+        if inputs:
+            drop_area.grid_remove()
+            queue_view.grid()
+            scrollbar.grid()
+        else:
+            queue_view.grid_remove()
+            scrollbar.grid_remove()
+            drop_area.grid()
         queue_view.delete(*queue_view.get_children())
         for index, src in enumerate(inputs):
             queue_view.insert(
@@ -1366,7 +1374,7 @@ def main():
         if event.width > 1 and abs(event.width - root.winfo_pixels(status_label.cget("wraplength"))) > 1:
             status_label.configure(wraplength=event.width)
     status_label.bind("<Configure>", wrap_status)
-    queue_frame = ttk.LabelFrame(panel, text="Progress", padding=6)
+    queue_frame = ttk.LabelFrame(panel, text="Drop files here  /  Progress", padding=6)
     queue_frame.grid(row=6, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
     queue_frame.columnconfigure(0, weight=1)
     queue_frame.rowconfigure(0, weight=1)
@@ -1378,18 +1386,35 @@ def main():
     scrollbar = ttk.Scrollbar(queue_frame, orient="vertical", command=queue_view.yview)
     scrollbar.grid(row=0, column=1, sticky="ns")
     queue_view.configure(yscrollcommand=scrollbar.set)
+    drop_area = tk.Frame(queue_frame, background="#eff6fa", highlightbackground="#51829e",
+                         highlightthickness=2, cursor="hand2")
+    drop_area.grid(row=0, column=0, columnspan=2, sticky="nsew")
+    drop_center = tk.Frame(drop_area, background="#eff6fa")
+    drop_center.place(relx=.5, rely=.5, anchor="center")
+    drop_title = tk.Label(drop_center, text="Drop books here", font=("Segoe UI", 15, "bold"),
+                          fg="#174866", bg="#eff6fa")
+    drop_title.pack()
+    drop_help = tk.Label(drop_center, text="Drag from File Explorer or click to choose files",
+                         font=("Segoe UI", 10), fg="#315b70", bg="#eff6fa")
+    drop_help.pack()
+    for target in (drop_area, drop_center, drop_title, drop_help):
+        target.bind("<Button-1>", lambda event: choose_books() if not busy else None)
+    reset_queue(())
     update_options()
 
     refresh_display_scale()
     root.update_idletasks()
     # Set the initial client size once. The user can resize normally, while
     # changing progress text cannot make the window manager resize the app.
-    root.geometry(f"{min(max(root.winfo_reqwidth(), root.winfo_pixels('560p')), root.winfo_screenwidth()-80)}x{min(max(root.winfo_reqheight(), root.winfo_pixels('500p')), root.winfo_screenheight()-100)}")
+    root.geometry(f"{min(max(root.winfo_reqwidth(), root.winfo_pixels('560p')), root.winfo_screenwidth()-80)}x{min(max(root.winfo_reqheight(), root.winfo_pixels('555p')), root.winfo_screenheight()-100)}")
     root.bind("<Destroy>", stop_display_updates)
     root.protocol("WM_DELETE_WINDOW", close)
     try:
         install_drop(root, receive_drop)
     except (OSError, AttributeError):
+        drop_title.configure(text="Click to choose books")
+        drop_help.configure(text="Select one file or a batch")
+        queue_frame.configure(text="Progress")
         input_frame.configure(text="1. Choose books or documents")
         input_hint.configure(text="PDF · EPUB · MOBI / AZW3 / AZW / PRC · DOCX · TXT · Markdown · HTML")
         status.set("Drag and drop unavailable. Use Choose files.")

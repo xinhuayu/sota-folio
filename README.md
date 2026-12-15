@@ -14,7 +14,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 2. Right-click the ZIP and choose **Extract All**. Open the extracted **Sota Folio** folder and double-click **Open Sota Folio.cmd**.
 3. Drop files from Windows Explorer onto the main window or click **Choose files**, choose your output format, and click **Convert and save**. KFX is selected by default for Kindle. Choose EPUB for an editable ebook or optional AI review.
 
-Drop more files to add them to a waiting batch. Duplicate paths are ignored. **Clear** empties the selection. A drop after a completed job starts a new selection. Drop existing KFX books separately to choose a compression mode and output folder.
+The large drop area at the bottom doubles as a file picker. Once you select books, it shows the queue and conversion progress. Drop more files onto the queue to add them to a waiting batch. Duplicate paths are ignored. **Clear** empties the selection. A drop after a completed job starts a new selection. Drop existing KFX books separately to choose a compression mode and output folder.
 
 The ZIP includes Python and the conversion tools. You can convert books offline after extraction. For scanned PDFs, install the Windows OCR language packs for the languages you plan to convert.
 

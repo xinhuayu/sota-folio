@@ -1,4 +1,5 @@
 """Explorer file drops on the main Tk window, without a runtime dependency."""
+from collections import deque
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
@@ -49,6 +50,11 @@ def install(root, receive):
     window = ancestor(root.winfo_id(), 2)  # GA_ROOT resolves Tk's native frame
     wm_dropfiles = 0x0233
 
+    # A posted WM_DROPFILES arrives inside Tcl's native event dispatch.
+    # Even calling Tk.after_idle from the ctypes callback can corrupt the
+    # interpreter thread state. Only exchange plain data across that boundary.
+    pending = deque()
+
     @proc
     def dispatch(handle, message, arg, param, token, ref):
         if message != wm_dropfiles:
@@ -64,15 +70,33 @@ def install(root, receive):
         finally:
             finish(arg)
         if paths:
-            root.after_idle(receive, tuple(paths))
+            pending.append(tuple(paths))
         return 0
 
     if not window or not attach(window, dispatch, 1, 0):
         raise ctypes.WinError(ctypes.get_last_error())
     accept(window, True)
 
+    def drain():
+        nonlocal timer
+        timer = None
+        try:
+            if pending:
+                receive(pending.popleft())
+        finally:
+            if not closed:
+                timer = root.after(120, drain)
+
+    closed = False
+    timer = root.after(120, drain)
+
     def close(event):
+        nonlocal closed
         if event.widget is root:
+            closed = True
+            if timer is not None:
+                root.after_cancel(timer)
+            pending.clear()
             accept(window, False)
             detach(window, dispatch, 1)
 

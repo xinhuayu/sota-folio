@@ -16,6 +16,8 @@ from sota_folio.paths import LOGO_PATH
 from sota_folio.drop import INPUTS, install as install_drop, split_drop
 from sota_folio.reader.server import BrowserReader, EXTENSIONS as READER_FORMATS
 
+from sota_folio import __version__
+
 APP_NAME = "Sōta Folio"
 
 LANGUAGES = {
@@ -51,7 +53,7 @@ def main():
     get_window_dpi.restype = wintypes.UINT
 
     root = tk.Tk()
-    root.title(APP_NAME)
+    root.title(f"{APP_NAME} {__version__}")
     reader = BrowserReader()
     try:
         with Image.open(LOGO_PATH) as source:

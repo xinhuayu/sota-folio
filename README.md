@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio
+# Sōta Folio 1.0
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -18,7 +18,7 @@ The large drop area at the bottom doubles as a file picker. Once you select book
 
 The ZIP includes Python, the conversion tools and the OCR models. Conversion runs locally without an API key. Extract the entire folder so the app can find the models.
 
-## Automatic OCR in v0.1.12
+## Automatic OCR
 
 **Automatic OCR** keeps usable PDF text. It samples each PDF separately, including in batches. In mostly text-based PDFs, Windows OCR handles pages that need recognition. For scanned PDFs, Sōta Folio starts with PaddleOCR v6 Small. Medium rereads uncertain regions. Sōta Folio keeps the original reading when the second pass offers too little improvement. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
 

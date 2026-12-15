@@ -133,7 +133,7 @@ def main():
     copy_after_conversion = tk.BooleanVar(value=False)
     pdf_ocr_start = tk.StringVar(value="")
     pdf_clean_background = tk.BooleanVar(value=True)
-    pdf_windows_only = tk.BooleanVar(value=False)
+    pdf_engine = tk.StringVar(value="auto")
     pdf_force_ocr = tk.BooleanVar(value=False)
     pdf_skip_blank = tk.BooleanVar(value=True)
     # Replacing deletes the device copy before uploading, so it is opt-in.
@@ -641,8 +641,15 @@ def main():
         ttk.Checkbutton(form, text="Re-recognize scanned pages with an existing OCR layer", variable=pdf_force_ocr).grid(row=4, column=0, sticky="w", pady=4)
         ttk.Checkbutton(form, text="Skip confidently blank scanned pages", variable=pdf_skip_blank).grid(row=5, column=0, sticky="w", pady=4)
         ttk.Label(form, text="Usable existing text is normally preserved. Retained images are unchanged.").grid(row=6, column=0, sticky="w", pady=8)
-        ttk.Checkbutton(form, text="Use Windows OCR only (faster)", variable=pdf_windows_only).grid(row=7, column=0, sticky="w")
-        ttk.Label(form, text="Auto uses PaddleOCR v6 Small, retries uncertain lines with Medium,\nthen uses Windows OCR for pages without usable results.").grid(row=8, column=0, sticky="w", pady=6)
+        engines = ttk.LabelFrame(form, text="OCR engine", padding=8)
+        engines.grid(row=7, column=0, sticky="ew")
+        for value, label in (
+            ("auto", "Auto · Windows OCR for text PDFs, PaddleOCR for scans"),
+            ("windows", "Windows OCR only"),
+            ("paddle", "PaddleOCR v6 Small with Medium retries"),
+        ):
+            ttk.Radiobutton(engines, text=label, variable=pdf_engine, value=value).pack(anchor="w", pady=2)
+        ttk.Label(form, text="Auto chooses separately for each PDF. PaddleOCR retries uncertain lines\nwith Medium and uses Windows OCR if needed.").grid(row=8, column=0, sticky="w", pady=6)
         ttk.Button(form, text="Done", command=window.destroy).grid(row=9, column=0, sticky="e")
         window.grab_set()
         root.wait_window(window)
@@ -691,7 +698,7 @@ def main():
         if any(source.suffix.lower() == ".pdf" for source in sources) and ocr_start_value and (not ocr_start_value.isdecimal() or int(ocr_start_value) < 1):
             messagebox.showerror("Invalid OCR start page", "Use a whole physical PDF page number, or leave it blank.", parent=root)
             return
-        ocr_options = {"ocr_engine": "windows" if pdf_windows_only.get() else "auto", "clean_ocr_background": pdf_clean_background.get(), "skip_blank_pages": pdf_skip_blank.get()}
+        ocr_options = {"ocr_engine": pdf_engine.get(), "clean_ocr_background": pdf_clean_background.get(), "skip_blank_pages": pdf_skip_blank.get()}
         if ocr_start_value:
             ocr_options["ocr_start_page"] = int(ocr_start_value)
         if pdf_force_ocr.get():
@@ -1177,7 +1184,7 @@ def main():
             "New filenames use Roman-letter pinyin by default, with a 240-character limit "
             "including the extension and numbering. Smaller-only copies keep their exact source names.\n\n"
             "Optional AI integrity review is in Tools. Users enter their own API key in a masked field. It sends EPUB text and selected PDF images only after permission, saves a separate report, and applies only approved text edits to new EPUB copies. Uncertain and layout issues require human review.\n\n"
-            "OCR runs locally using PaddleOCR with Windows OCR as fallback. Choose the book’s language "
+            "Auto keeps usable text and chooses Windows OCR for text PDFs or PaddleOCR for scans. You can select either engine in Advanced OCR settings. Choose the book’s language "
             "if Auto picks the wrong one, or choose Keep scans without OCR. "
             "If a file stays locked, close the book in other apps or choose a new output name.",
             parent=root,

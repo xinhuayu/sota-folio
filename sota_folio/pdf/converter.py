@@ -29,7 +29,7 @@ from sota_folio.files import staged_book
 from .illustrations import caption_kind, line_rect, prose_line, scan_illustrations, source_notes
 from .scanner import (
     OcrLanguageUnavailable, confident_blank_scan, layout_sensitive_scan, local_ocr,
-    ocr_candidate, readable_scan_line, scan_background, scan_sized_region,
+    ocr_candidate, preferred_engine, readable_scan_line, scan_background, scan_sized_region,
     scan_table_rotation, usable_scan_text,
 )
 from sota_folio.convert.epub.repair import decode_library_field, pdf_title
@@ -123,8 +123,8 @@ def load_config(path, pages):
         raise ValueError("title and author must be strings")
     if cfg.get("columns", "auto") not in ("auto", "single", "two"):
         raise ValueError("columns must be auto, single, or two")
-    if cfg.get("ocr_engine", "auto") not in ("auto", "windows"):
-        raise ValueError("ocr_engine must be auto or windows")
+    if cfg.get("ocr_engine", "auto") not in ("auto", "windows", "paddle"):
+        raise ValueError("ocr_engine must be auto, windows or paddle")
     if cfg.get("ocr", "auto") not in ("auto", "off", "force"):
         raise ValueError("ocr must be auto, off or force")
     if cfg.get("azw3_text_compression", "palmdoc") not in {"palmdoc", "compact"}:
@@ -417,7 +417,7 @@ def duplicate_scan_crops(doc, candidates, language, engine="auto"):
             captures.append((number, clip, raster.x / 2.5, raster.y / 2.5))
         try:
             recognized = local_ocr(
-                crops, range(1, len(crops) + 1), language, minimum_characters=1, engine=engine
+                crops, range(1, len(crops) + 1), language, minimum_characters=1, engine=preferred_engine(doc, engine)
             )
         except (OcrLanguageUnavailable, OSError, ValueError):
             # Without confirmation, retain ambiguous crops.
@@ -1914,7 +1914,7 @@ def write_pdf_epub(src, output, cfg):
         if ocr_stats.get("uncertain", 0) > ocr_stats.get("retried", 0):
             warnings.append("Medium could not retry some regions. Kept Small readings for review.")
         if ocr_stats.get("windows_unavailable"):
-            warnings.append("Windows OCR fallback unavailable. Retained the affected scans as images where possible.")
+            warnings.append("Windows OCR unavailable. Kept recognized pages and retained unrecognized scans as images where possible.")
         ocr_folios = ocr_folio_boxes(doc, sorted(pages), ocr_lines)
         scan_page_set = set(scan_pages)
         cleaned_images = set()

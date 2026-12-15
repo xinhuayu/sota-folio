@@ -176,6 +176,23 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
     return recognized
 
 
+def preferred_engine(doc, engine="auto"):
+    """Sample the original PDF, including scans with searchable text layers."""
+    if engine in ("windows", "paddle"):
+        return engine
+    if engine != "auto":
+        raise ValueError("ocr_engine must be auto, windows or paddle")
+    digital = scans = 0
+    count = min(15, len(doc))
+    for i in range(count):
+        page = doc[i * (len(doc) - 1) // max(1, count - 1)]
+        if any(scan_background(page, image) for image in page.get_image_info()):
+            scans += 1
+        elif sum(c.isalnum() for c in page.get_text()) >= 40:
+            digital += 1
+    return "windows" if digital > scans else "paddle"
+
+
 def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=True,
               engine="auto", stats=None):
     """Retain successful pages if a native worker fails partway through a book."""
@@ -184,7 +201,10 @@ def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=T
     if stats is None:
         stats = {}
     recognized = {}
-    if engine == "auto" and language.lower().split("-")[0] in {"zh", "en", "ja"}:
+    preferred = preferred_engine(doc, engine)
+    supported = language.lower().split("-")[0] in {"zh", "en", "ja"}
+    stats["preferred_engine"] = preferred if supported else "windows"
+    if preferred == "paddle" and supported:
         recognized = _paddle_pages(doc, pages, minimum_characters, clean_background, stats)
     stats["paddle_pages"] = sorted(recognized)
     pending = [p for p in pages if p not in recognized]
@@ -194,6 +214,9 @@ def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=T
             windows = _windows_ocr(doc, pending, language, minimum_characters=minimum_characters,
                                    clean_background=clean_background)
         except (OSError, ValueError):
+            if engine == "auto" and preferred == "windows" and supported:
+                recognized = _paddle_pages(doc, pending, minimum_characters, clean_background, stats)
+                stats["paddle_pages"] = sorted(recognized)
             if not recognized:
                 raise
             stats["windows_unavailable"] = True

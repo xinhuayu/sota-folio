@@ -17,7 +17,8 @@ The pack contains the Small detector and recognizer and the Medium recognizer. M
 
 | Option | Behavior |
 |---|---|
-| `ocr_engine="auto"` | Use PaddleOCR for Chinese, English and Japanese scans. Try Windows OCR on pages without enough usable text. |
+| `ocr_engine="auto"` | Sample up to 15 pages per PDF. Prefer Windows OCR when substantive digital pages outnumber scan backgrounds. Otherwise prefer PaddleOCR. |
+| `ocr_engine="paddle"` | Prefer Small with Medium retries for Chinese, English and Japanese. Use Windows OCR for other languages and pages without enough usable text. |
 | `ocr_engine="windows"` | Use Windows OCR directly. |
 | `ocr="off"` | Skip recognition during page extraction. Specify `ocr_language` to skip automatic language detection as well. |
 | `ocr="force"` | Recognize scanned pages again even when a text layer exists. |

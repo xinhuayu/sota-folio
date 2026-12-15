@@ -50,6 +50,31 @@ def main():
         text_page = doc.new_page()
         text_page.insert_text((30, 100), "An existing readable paragraph about the sample document.\n" * 8)
         assert not scanner.ocr_candidate(text_page)
+        assert scanner.preferred_engine(doc) == "windows"
+        image = text_page.get_pixmap()
+        scan = doc.new_page()
+        scan.insert_image(scan.rect, pixmap=image)
+        assert scanner.preferred_engine(doc) == "paddle"
+        digital = doc.new_page()
+        digital.insert_text((30, 100), "Digital pages have searchable native text already." * 2)
+        assert scanner.preferred_engine(doc) == "windows"
+        with patch.object(scanner, "_paddle_pages", return_value={4: ["scan"]}) as small, \
+                patch.object(scanner, "_windows_ocr", return_value={4: ["fast"]}) as windows:
+            assert scanner.local_ocr(doc, [4], "en-US")[4] == ["fast"]
+            small.assert_not_called()
+            assert scanner.local_ocr(doc, [4], "en-US", engine="paddle")[4] == ["scan"]
+            windows.assert_called_once()
+            windows.side_effect = scanner.OcrLanguageUnavailable("missing pack")
+            assert scanner.local_ocr(doc, [4], "en-US")[4] == ["scan"]
+            try:
+                scanner.local_ocr(doc, [4], "en-US", engine="windows")
+            except scanner.OcrLanguageUnavailable:
+                pass
+            else:
+                raise AssertionError("Windows-only override was ignored")
+        # An invisible OCR layer does not make a scan a digital page.
+        digital.insert_image(digital.rect, pixmap=image)
+        assert scanner.preferred_engine(doc) == "paddle"
     if (worker.PACK / "small_det.onnx").is_file():
         # Verify actual model loading and inference in the packaged Python process.
         import sys

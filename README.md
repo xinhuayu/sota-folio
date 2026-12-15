@@ -18,12 +18,12 @@ The large drop area at the bottom doubles as a file picker. Once you select book
 
 The ZIP includes Python, the conversion tools and the OCR models. Conversion runs locally without an API key. Extract the entire folder so the app can find the models.
 
-## Scanned PDFs in v0.1.11
+## Automatic OCR in v0.1.12
 
-**Automatic OCR** keeps usable PDF text and runs PaddleOCR v6 Small on scanned pages. Medium rereads uncertain regions. Sōta Folio keeps the original reading when the second pass offers too little improvement. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
+**Automatic OCR** keeps usable PDF text. It samples each PDF separately, including in batches. In mostly text-based PDFs, Windows OCR handles pages that need recognition. For scanned PDFs, Sōta Folio starts with PaddleOCR v6 Small. Medium rereads uncertain regions. Sōta Folio keeps the original reading when the second pass offers too little improvement. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
 
 - **For a long scan**, try a short page range first. Include a page with small numbers or a complex table. Review the output before converting the entire book.
-- **For faster recognition**, install the Windows OCR language pack for the book and select **Optional settings → PDF pages and OCR → Advanced OCR and blank-page settings → Use Windows OCR only**. The same language pack enables automatic fallback.
+- **To choose an engine**, open **Optional settings → PDF pages and OCR → Advanced OCR and blank-page settings → OCR engine**. Choose **Auto**, **Windows OCR only**, or **PaddleOCR v6 Small with Medium retries**. Windows OCR requires the corresponding Windows language pack. Selecting an engine leaves usable text intact.
 - **For a poor existing text layer**, select **Re-recognize scanned pages with an existing OCR layer**. Set the OCR start page to skip scanned front matter while keeping those pages as images.
 - **To check results**, review the summary and conversion report. A retry counts a region that Medium examined. A change counts a different reading the converter accepted. Neither guarantees accuracy. Compare decimals, names and table labels with the scan.
 

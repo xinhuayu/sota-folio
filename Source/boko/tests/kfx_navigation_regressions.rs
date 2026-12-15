@@ -32,7 +32,7 @@ fn body_id_is_kept_for_contents_and_cross_chapter_links() {
         "<h1>Crossing</h1><p>A cedar footbridge.</p>",
     );
     second.body_id = Some("start".into());
-    let source = EpubBuilder::new("Field guide")
+    let source = EpubBuilder::new("Document 01")
         .doc(Doc::new(
             "first.xhtml",
             "Introduction",
@@ -62,7 +62,7 @@ fn body_id_is_kept_for_contents_and_cross_chapter_links() {
 }
 
 fn broken_link_book() -> EpubBuilder {
-    EpubBuilder::new("Book with notes")
+    EpubBuilder::new("Document 02")
         .doc(Doc::new("first.xhtml", "First",
             r##"<h1>First</h1><p><a href="#note">Read the note in this section</a>.</p><p id="note">The first note.</p>"##))
         .doc(Doc::new("second.xhtml", "Second",
@@ -138,11 +138,11 @@ fn quiet_cli_still_reports_links_removed() {
 
 #[test]
 fn late_illustration_keeps_its_contents_entry_without_becoming_the_cover() {
-    let source = EpubBuilder::new("Illustrated field guide")
+    let source = EpubBuilder::new("Document 03")
         .doc(Doc::new(
             "first.xhtml",
             "Introduction",
-            "<h1>Introduction</h1><p>Welcome to the field guide.</p>",
+            "<h1>Introduction</h1><p>Paragraph 01.</p>",
         ))
         .doc(Doc::new(
             "plate.xhtml",
@@ -178,7 +178,7 @@ fn late_illustration_keeps_its_contents_entry_without_becoming_the_cover() {
 
 #[test]
 fn declared_cover_remains_linkable_and_separate_from_the_opening() {
-    let source = EpubBuilder::new("Guide with a cover")
+    let source = EpubBuilder::new("Document 04")
         .without_landmarks()
         .doc(Doc::new(
             "cover.xhtml",
@@ -232,7 +232,7 @@ fn declared_cover_remains_linkable_and_separate_from_the_opening() {
 
 #[test]
 fn opening_skips_blank_and_copyright_pages_when_there_is_no_landmark() {
-    let source = EpubBuilder::new("Field guide without landmarks")
+    let source = EpubBuilder::new("Document 05")
         .without_landmarks()
         .doc(Doc::new("blank.xhtml", "Blank", "<p> </p>"))
         .doc(Doc::new(

@@ -174,7 +174,9 @@ def _prepare_epub(source, prepared):
         entries = read_navigation(archive, nav, ncx)
         labels = [" ".join(entry.label.split()) for entry in entries if entry.label]
         navigation["_outline"] = [(fold(entry.label), entry[2]) for entry in entries]
-        return labels, navigation, source_samples, cover
+        title = package.findtext("{*}metadata/{*}title", "")
+        author = package.findtext("{*}metadata/{*}creator", "")
+        return labels, navigation, source_samples, cover, (title, author)
 
 
 def _run(*args, link_warnings=None):
@@ -358,7 +360,27 @@ def _retry_contents_match(original, retry, work):
     except (ValueError, OSError, KeyError, AttributeError, ET.ParseError):
         return False
 
-def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False, adaptive_ink=False):
+def _library_warnings(expected, metadata):
+    """Check the fields the Library reads, independently of the filename."""
+    import unicodedata
+
+    def normalized(value):
+        return " ".join(unicodedata.normalize("NFC", value or "").split())
+
+    warnings = []
+    authors = metadata.get("authors") or []
+    author = authors if isinstance(authors, str) else " & ".join(authors)
+    for field, original, saved in zip(("title", "author"), expected, (metadata.get("title"), author)):
+        value = normalized(saved)
+        if not value or re.fullmatch(r"<[0-9a-fA-F\s]+>", value) or any(
+                unicodedata.category(c) == "Co" or c == "\ufffd" for c in value):
+            warnings.append(f"The saved KFX Library {field} is missing or contains unreadable characters.")
+        elif normalized(original) != value:
+            warnings.append(f"The saved KFX Library {field} differs from the prepared book. Check before transfer.")
+    return warnings
+
+
+def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False, adaptive_ink=False, keep_color_cover=False):
     from PIL import Image
 
     prepared = work / "kfx-source.epub"
@@ -378,9 +400,9 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
             svg_warning = "SVG conversion was incomplete. Check original vector artwork on the reader."
         else:
             source = rasterized
-    labels, navigation, source_samples, cover = _prepare_epub(source, prepared)
+    labels, navigation, source_samples, cover, expected_metadata = _prepare_epub(source, prepared)
     source_entries = Counter(labels)
-    # KFX encoding retains the source artwork. Lossy optimization is opt-in.
+    # Verify the original reading order before optimizing artwork.
     link_warnings = []
     _run("convert", "--quiet", prepared, generated, link_warnings=link_warnings)
     details = inspect_kfx(generated)
@@ -414,7 +436,7 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         from sota_folio.convert.kfx.images import compress_kfx_images
 
         compact = work / "kfx-optimized.kfx"
-        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale, adaptive_ink=adaptive_ink)
+        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale, adaptive_ink=adaptive_ink, keep_color_cover=keep_color_cover)
         result["image_optimization"] = {
             "bytes_saved": report["original_bytes"] - report["output_bytes"],
             "jpeg_images": report["jpeg_images"], "lossless_images": report["optimized_images"],
@@ -424,10 +446,12 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         if grayscale:
             result["image_optimization"]["grayscale_images"] = report.get("grayscale_images", 0)
             result["image_warnings"] = report["warnings"]
-            if report.get("skipped"):
+            if report.get("skipped") and not (keep_color_cover and report["skipped"].startswith("No smaller copy")):
                 result["image_warnings"].append("Original images kept. " + report["skipped"])
         if not report.get("skipped"):
             generated = compact
+            details = inspect_kfx(generated)
+    result["metadata_warnings"] = _library_warnings(expected_metadata, details.get("metadata") or {})
     roundtrip = work / "verified-kfx.epub"
     try:
         _run("convert", "--quiet", generated, roundtrip)
@@ -451,7 +475,7 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
                 raise ValueError("The embedded cover is not a JPEG.")
     except (OSError, ValueError, KeyError, AttributeError, ET.ParseError, BadZipFile, Image.DecompressionBombError) as error:
         result["cover_warning"] = "Could not verify the saved KFX cover image: " + str(error)
-    if navigation["issues"] or missing or link_warnings or result.get("cover_warning"):
+    if result["metadata_warnings"] or navigation["issues"] or missing or link_warnings or result.get("cover_warning"):
         result["status"] = "needs review"
     shutil.copyfile(generated, destination)
     return result

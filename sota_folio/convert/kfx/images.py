@@ -207,7 +207,59 @@ def _ink_edits(data, fields, cover):
     return changes
 
 
-def _optimize(data, high_quality, grayscale=False, *, ink_cover=None):
+def _gray_artwork_edits(data, fields, cover):
+    """Leave the cover alone and accept savings per image, including its descriptor."""
+    from .ink import png_descriptor
+
+    prefix = len(UNENCRYPTED_ENTITY)
+    changes = {}
+    for i, image in enumerate(fields):
+        if not i or image.kind != RAW_MEDIA or image.length < 8192 or fields[i-1].kind != 164:
+            continue
+        record = fields[i-1]
+        desc = data[record.start+prefix:record.start+record.length]
+        resource = re.search(rb"resource/(e[0-9a-fA-F]+)", desc)
+        if not resource or resource[1].decode() == (cover or "e0"):
+            continue
+        original = data[image.start+prefix:image.start+image.length]
+        if not original.startswith((JPEG, PNG)):
+            continue
+        try:
+            with Image.open(BytesIO(original)) as im:
+                if im.mode in {"L", "LA", "1"} or im.width*im.height > 16_000_000:
+                    continue
+                if im.mode in {"RGB", "P"}:
+                    r, g, b = im.convert("RGB").split()
+                    if not ImageChops.difference(r, g).getbbox() and not ImageChops.difference(g, b).getbbox():
+                        continue
+                gray = _grayscale_image(original)
+                best = min(original, gray, key=len)
+                if (len(original) >= 256_000 and gray.startswith(PNG) and gray != original
+                        and im.getexif().get(274, 1) == 1 and desc.endswith(b"\x89image/png")
+                        and desc[5] < 255):
+                    # Only rewrite descriptors that round-trip through the strict inverse.
+                    jpeg = (desc[:5] + bytes([desc[5]+1]) +
+                            desc[6:].replace(b"\x01\xa1r\x01\x1c", b"\x01\xa1r\x01\x1d")
+                            .replace(b"\x89image/png", b"\x8aimage/jpeg"))
+                    with Image.open(BytesIO(gray)) as mono:
+                        if mono.mode == "L" and png_descriptor(jpeg, record.identifier, cover) == desc:
+                            stream = BytesIO()
+                            mono.save(stream, "JPEG", quality=93, optimize=True)
+                            candidate = stream.getvalue()
+                            with Image.open(BytesIO(candidate)) as decoded:
+                                if (len(candidate)+1 < len(best) and decoded.mode == "L"
+                                        and decoded.size == im.size
+                                        and ImageStat.Stat(ImageChops.difference(decoded, mono)).rms[0] < 4):
+                                    best = candidate
+                                    changes[i-1] = UNENCRYPTED_ENTITY + jpeg
+                if len(best) < len(original):
+                    changes[i] = UNENCRYPTED_ENTITY + best
+        except (OSError, ValueError, zlib.error, Image.DecompressionBombError):
+            continue
+    return changes
+
+
+def _optimize(data, high_quality, grayscale=False, *, ink_cover=None, gray_cover=None):
     header, checksum, fields = _container(data)
     view = memoryview(data)
     output = bytearray(data[:header])
@@ -215,10 +267,13 @@ def _optimize(data, high_quality, grayscale=False, *, ink_cover=None):
     counts = Counter()
     if ink_cover is not None:
         counts["ink_images"] = len(edited) // 2
+    if gray_cover is not None:
+        edited = _gray_artwork_edits(data, fields, gray_cover)
+        counts["grayscale_images"] = sum(fields[i].kind == RAW_MEDIA for i in edited)
     for index, entity in enumerate(fields):
         body = view[entity.start:entity.start + entity.length]
         prefix = len(UNENCRYPTED_ENTITY)
-        if ink_cover is not None:
+        if ink_cover is not None or gray_cover is not None:
             body = edited.get(index, body)
         elif entity.kind == RAW_MEDIA and grayscale:
             original = bytes(body[prefix:])
@@ -273,7 +328,7 @@ def _optimize(data, high_quality, grayscale=False, *, ink_cover=None):
     return output, counts
 
 
-def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False, adaptive_ink=False):
+def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False, adaptive_ink=False, keep_color_cover=False):
     """Save a verified smaller copy while retaining the original file."""
     source, destination = Path(source), Path(destination)
     if source.suffix.lower() != ".kfx" or destination.suffix.lower() != ".kfx":
@@ -285,14 +340,16 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
               "jpeg_images": 0, "optimized_images": 0, "high_quality": high_quality, "warnings": []}
     try:
         cover = None
-        if adaptive_ink:
+        artwork = grayscale and keep_color_cover
+        if adaptive_ink or artwork:
             from .writer import inspect_kfx
-            if grayscale or high_quality:
+            if (adaptive_ink and grayscale) or high_quality:
                 raise ValueError("Choose one KFX image mode.")
             _container(original)
-            before = inspect_kfx(source)
+            before = inspect_kfx(source.resolve())
             cover = before["metadata"].get("cover_image") or ""
-        data, counts = _optimize(original, high_quality, grayscale, ink_cover=cover)
+        data, counts = _optimize(original, high_quality, grayscale, ink_cover=cover if adaptive_ink else None,
+                                 gray_cover=cover if artwork else None)
     except UnsupportedKfx as error:
         report["skipped"] = str(error)
         return report
@@ -304,7 +361,7 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
         report["skipped"] = "No smaller copy passed the image checks."
         return report
     report.update(counts, output_bytes=len(data))
-    if adaptive_ink:
+    if adaptive_ink or artwork:
         # Boko determines the input format by extension. The atomic staging
         # path ends in .tmp, so validate the same bytes under a KFX filename.
         with tempfile.TemporaryDirectory() as folder:
@@ -312,7 +369,7 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
             check.write_bytes(data)
             after = inspect_kfx(check)
             if any(before[key] != after[key] for key in ("spine", "toc", "metadata")):
-                raise ValueError("Adaptive Ink verification failed. The original book was kept.")
+                raise ValueError("KFX image verification failed. The original book was kept.")
     with staged_book(destination, False, report["warnings"]) as staged:
         staged.write_bytes(data)
     return report

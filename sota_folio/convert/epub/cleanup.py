@@ -5,7 +5,7 @@ from urllib.parse import urlsplit,unquote
 import re,copy,html,xml.etree.ElementTree as ET
 import tinycss2
 from sota_folio.convert.epub.repair import (
-    open_package, parse_book_xml, recover_missing_resources, repair_content_tree,
+    decode_library_field, pdf_title, open_package, parse_book_xml, recover_missing_resources, repair_content_tree,
     repair_links, repair_resource_paths, restore_cover_links, restore_navigation,
 )
 XHTML='http://www.w3.org/1999/xhtml'
@@ -148,7 +148,57 @@ def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,sta
 def read_xml(data, name="document", stats=None):
     return parse_book_xml(data, name, stats, html=not name.lower().endswith(".ncx"))
 
-def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimize_images=True):
+PRIVATE = re.compile('[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]')
+BULLETS = {'\uf0b7':'•', '\uf0a7':'▪', '\uf0d8':'▸', '\uf099':'•', '\uf07a':'●'}
+
+
+def list_glyph(font, ch):
+    if font == 'symbol':
+        return '•' if ch == '\uf0b7' else None
+    if font == 'wingdings' and ch != '\uf0b7':
+        return BULLETS.get(ch)
+    return None
+
+
+def repair_symbols(tree, path, stats, warnings):
+    """Normalize list glyphs in visible text. Never rewrite IDs, URLs or style rules."""
+    from collections import Counter
+    missing = Counter()
+    def repair(value, font):
+        if not value or not PRIVATE.search(value):
+            return value
+        def symbol(match):
+            ch = match[0]
+            at_start = not value[:match.start()].strip()
+            marker = list_glyph(font, ch)
+            if not font and at_start and value[match.end():].strip() and value[match.end()].isspace():
+                marker = BULLETS.get(ch)
+            if marker:
+                stats['portable_bullets'] = stats.get('portable_bullets', 0) + 1
+                return marker
+            missing[ord(ch)] += 1
+            return '□'
+        return PRIVATE.sub(symbol, value)
+
+    def visit(node, inherited=False):
+        if tag(node) in {'style','script','link','meta'}:
+            return
+        font = node.get('face', '') + ' ' + node.get('style', '')
+        match = re.search(r'\b(wingdings|symbol)\b', font, re.I)
+        known = match[1].lower() if match else inherited
+        node.text = repair(node.text, known)
+        for child in node:
+            visit(child, known)
+            child.tail = repair(child.tail, known)
+    visit(tree)
+    if missing:
+        count = sum(missing.values())
+        stats['unresolved_symbols'] = stats.get('unresolved_symbols', 0) + count
+        codes = ', '.join(f'U+{c:04X} × {qty}' for c,qty in missing.most_common(16))
+        warnings.append(f'{path}: marked {count} unknown symbol(s) with □. Check against the source ({codes}).')
+
+
+def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,fallback_title=None):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src,dest=Path(source).resolve(),Path(destination).resolve()
@@ -176,7 +226,8 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
             path = reference(package_path, item.get('href', ''))
             if item.get('media-type') in {'application/xhtml+xml', 'text/html'} and path in files:
                 trees[path] = read_xml(files[path], path, stats)
-        if not any(PurePosixPath(n.lower()).suffix in FONT_EXT for n in files):
+        has_fonts = any(PurePosixPath(n.lower()).suffix in FONT_EXT for n in files)
+        if not has_fonts:
             for tree in trees.values():
                 body = tree.find('{*}body')
                 if body is None:
@@ -194,7 +245,18 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
                             stats['legacy_readings_repaired'] = stats.get('legacy_readings_repaired',0)+1
             if stats.get('legacy_readings_repaired'):
                 warnings.append('Normalized legacy Chinese characters or pinyin. Check inferred pronunciation against the source.')
-        keep_fonts=any(any(0xe000<=ord(c)<=0xf8ff for c in text(t)) for t in trees.values())
+        if portable_symbols or not has_fonts:
+            for path,tree in trees.items():
+                repair_symbols(tree, path, stats, warnings)
+            if stats.get('portable_bullets'):
+                warnings.append(f"Restored {stats['portable_bullets']} portable list marker(s).")
+            for path,data in list(files.items()):
+                if path.lower().endswith(('.svg','.ncx')) and (PRIVATE.search(data.decode('utf8','ignore')) or b'&#' in data):
+                    graphic = parse_book_xml(data,path,stats)
+                    if PRIVATE.search(text(graphic)):
+                        repair_symbols(graphic,path,stats,warnings)
+                        files[path] = ET.tostring(graphic,encoding='utf-8',xml_declaration=True)
+        keep_fonts=any(PRIVATE.search(text(t)) for t in trees.values())
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
         if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
         removed_images=set();remaining=set();empty_docs=set()
@@ -218,6 +280,19 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
         if creator is None:creator=ET.SubElement(metadata,'{http://purl.org/dc/elements/1.1/}creator')
         if not(creator.text or '').strip():creator.text='Unknown'
         title = metadata.find('{http://purl.org/dc/elements/1.1/}title')
+        if title is None:
+            title = ET.SubElement(metadata, '{http://purl.org/dc/elements/1.1/}title')
+        raw = (title.text or '').strip()
+        if not raw or re.fullmatch(r'<[0-9a-fA-F\s]+>', raw) or re.match(r'(?i)^Microsoft Word\s*[-–—]', raw):
+            title.text = pdf_title(raw, fallback_title or src.stem)
+            stats['library_titles_repaired'] = 1
+            warnings.append('Recovered the Library title. Verify it against the title page.')
+        for person in metadata.findall('{http://purl.org/dc/elements/1.1/}creator'):
+            raw = (person.text or '').strip()
+            if raw and re.fullmatch(r'<[0-9a-fA-F\s]+>', raw):
+                person.text = decode_library_field(raw, 'Unknown')
+                stats['library_authors_repaired'] = stats.get('library_authors_repaired', 0) + 1
+                warnings.append('Repaired encoded author metadata. Verify it against the title page.')
         if promotions and title is not None and title.text:
             short = collection_title(title.text, creator.text)
             if short != title.text:

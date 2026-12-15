@@ -108,7 +108,7 @@ def docx_document(path,assets,stats):
             return parse_book_xml(z.read(name), name, stats)
 
         root=read_part('word/document.xml')
-        if any(any(0xe000<=ord(c)<=0xf8ff for c in n.text or '') for n in root.findall('.//{'+W+'}t')):raise ValueError('This Word file uses private symbol-font characters. Use a PDF source to preserve them.')
+
         if root.findall('.//{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath'):
             raise ValueError('This DOCX contains native Word equations. Export them as pictures or use the PDF source so equations are preserved.')
         if root.findall('.//{http://schemas.openxmlformats.org/drawingml/2006/chart}chart'):
@@ -166,7 +166,18 @@ def docx_document(path,assets,stats):
                         name=reference(part,target);data=z.read(name);asset=assets.add(data,Path(name).suffix)
                         description=next((n.get('descr') or n.get('title') for n in child.iter() if n.get('descr') or n.get('title')),'Illustration')
                         ET.SubElement(parent,q('img'),{'src':asset,'alt':description})
-                elif name=='sym':raise ValueError('This Word document uses legacy symbol-font characters. Use the PDF source to preserve them.')
+                elif name=='sym':
+                    from sota_folio.convert.epub.cleanup import list_glyph
+                    font=child.get('{'+W+'}font','').casefold()
+                    try:
+                        code=int(child.get('{'+W+'}char',''),16)
+                        glyph=chr(code+0xf000 if 0<=code<256 else code)
+                    except (ValueError,OverflowError):
+                        glyph=''
+                    value=list_glyph(font,glyph)
+                    key='word_bullets' if value else 'unknown_word_symbols'
+                    stats[key]=stats.get(key,0)+1
+                    append_text(parent,value or '□')
                 elif name=='AlternateContent':
                     choice=next((n for n in child if n.tag.rsplit('}',1)[-1]=='Choice'),None)
                     if choice is None:choice=next(iter(child),None)
@@ -323,4 +334,6 @@ def write_document_epub(source,dest,*,promotions=True):
         for name,data in [('book.xhtml',ET.tostring(tree,encoding='utf-8',xml_declaration=True)),('nav.xhtml',ET.tostring(nav,encoding='utf-8',xml_declaration=True)),('content.opf',ET.tostring(pkg,encoding='utf-8',xml_declaration=True))]+list(assets.files.items()):z.writestr('OEBPS/'+name,data)
     replacements = stats.get('invalid_xml_characters_replaced', 0)
     warnings = [f'Replaced {replacements} invalid XML character(s) with U+FFFD.'] if replacements else []
+    if stats.get('unknown_word_symbols'):
+        warnings.append(f"Marked {stats['unknown_word_symbols']} unknown Word symbol(s) with □. Check against the source.")
     return dict(source=str(path),cleanup=stats,warnings=warnings)

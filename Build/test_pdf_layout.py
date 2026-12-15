@@ -196,7 +196,7 @@ def test_mixed_scan_illustrations(root):
     for suffix in ("epub", "kfx"):
         destination = root / f"mixed.{suffix}"
         with patch("sota_folio.pdf.converter.local_ocr", return_value={1: recognized}):
-            report = convert_book(source, destination, config)
+            report = convert_book(source, destination, {**config, "kfx_grayscale": False})
         assert report["cropped_scan_illustrations"] == {1: 2}, report
         assert report["skipped_scan_pages"] == [1]
         if suffix == "kfx":
@@ -223,6 +223,17 @@ def test_mixed_scan_illustrations(root):
 
 
 def test_pdf_wingdings_markers(root):
+    from sota_folio.pdf.text import _span_text
+    assert _span_text([{"font":"Wingdings-Regular", "text":"z"}]) == ("•", 1, 0)
+    assert _span_text([{"font":"Times", "text":"z"}]) == ("z", 0, 0)
+    spans = [{"font":"Arial", "text":"1348"}, {"font":"00", "text":" \ue010"},
+             {"font":"Arial", "text":"68"}]
+    assert _span_text(spans) == ("1348.68", 0, 1)
+    spans[1]["font"] = "Other"
+    assert _span_text(spans)[0] == "1348 \ue01068"
+    assert _span_text([{"font":"00", "text":"J \ue010D \ue010Power “3 \ue01015”"}]) == ("J.D.Power “3·15”", 0, 3)
+    assert _span_text([{"font":"00", "text":"a\ue010b"}])[0] == "a\ue010b"
+
     def marker_pdf(path, font_name):
         with fitz.open() as doc:
             page = doc.new_page(width=420, height=450)

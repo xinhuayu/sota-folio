@@ -57,7 +57,7 @@ def _convert_book(src,dest,cfg,force,report):
    raw=work/'equations.epub'
    apply_review(src,raw,cfg['equation_review'])
    report['repairs'].append({'kind':'reviewed_equations','count':len(cfg['equation_review'][1])})
-  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
   report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))
@@ -79,7 +79,7 @@ def _convert_book(src,dest,cfg,force,report):
   elif dest.suffix.lower()=='.azw3':
    from sota_folio.convert.mobi._mobi.mobi_header import MobiHeader
    from sota_folio.convert.mobi._mobi.mobi_sectioner import Sectionizer
-   if any('Private-use' in w for w in cleaned.get('warnings',[])):raise ValueError('This EPUB needs embedded fonts for private symbols. Keep the cleaned EPUB; AZW3 conversion cannot safely preserve those symbols.')
+
    cover_source=work/'kindle-cover.epub'
    cover=prepare_epub_cover(clean,cover_source,_index_href)
    convert_epub(cover_source,output,optimize_images=False,text_compression=cfg.get('azw3_text_compression','palmdoc'))
@@ -94,9 +94,9 @@ def _convert_book(src,dest,cfg,force,report):
    report['validation']={'status':'passed','format':'KF8','records':sections.num_sections,'cover':cover,'thumbnail':thumb}
   elif dest.suffix.lower()=='.kfx':
    from sota_folio.convert.kfx.writer import write_kfx
-   if any('Private-use' in w for w in cleaned.get('warnings',[])):
-    raise ValueError('This EPUB needs embedded fonts for private symbols. Keep the EPUB to preserve those symbols.')
-   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",False),adaptive_ink=cfg.get("kfx_adaptive_ink",False))
+   default_gray = not any(cfg.get(k) for k in ("kfx_high_quality_images","kfx_adaptive_ink","jpeg_compatibility")) and cfg.get("optimize_images",True)
+   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",default_gray),keep_color_cover=cfg.get("keep_color_cover","kfx_grayscale" not in cfg),adaptive_ink=cfg.get("kfx_adaptive_ink",False))
+   report['warnings'].extend(report['validation'].get('metadata_warnings', []))
    report['warnings'].extend(report['validation'].get('image_warnings', []))
    if warning:=report['validation'].get('cover_warning'):
     report['warnings'].append(warning)

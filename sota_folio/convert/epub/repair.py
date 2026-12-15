@@ -7,6 +7,34 @@ from urllib.parse import quote, unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 
+def decode_library_field(raw, stem):
+    """Recover literal hex strings emitted by older PDF printer drivers."""
+    title = (raw or "").strip()
+    if re.fullmatch(r"<[0-9A-Fa-f\s]+>", title):
+        try:
+            data = bytes.fromhex(title[1:-1])
+        except ValueError:
+            return stem
+        title = ""
+        for encoding in ("utf-16",) if data.startswith((b"\xfe\xff", b"\xff\xfe")) else ("utf-8-sig", "gb18030"):
+            try:
+                decoded = data.decode(encoding).strip()
+            except UnicodeError:
+                continue
+            if decoded.isprintable():
+                title = decoded
+                break
+    return title or stem
+
+
+def pdf_title(raw, stem):
+    title = decode_library_field(raw, "")
+    title = re.sub(r"(?i)^Microsoft Word\s*[-–—]\s*", "", title)
+    title = re.sub(r"(?i)\.(docx?|rtf|pdf)$", "", title).strip()
+    quoted = re.fullmatch(r"《([^》]+)》", title or stem.strip())
+    return quoted[1] if quoted else title or stem
+
+
 XHTML = "http://www.w3.org/1999/xhtml"
 OPF = "http://www.idpf.org/2007/opf"
 EPUB = "http://www.idpf.org/2007/ops"

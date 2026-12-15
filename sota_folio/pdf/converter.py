@@ -32,6 +32,7 @@ from .scanner import (
     ocr_candidate, readable_scan_line, scan_background, scan_sized_region,
     scan_table_rotation, usable_scan_text,
 )
+from sota_folio.convert.epub.repair import decode_library_field, pdf_title
 from .text import LIST_MARKERS, book_vocabulary, join_text, normalize, pdf_author, pdf_lines
 from .vector import decision_trees, fraction_crops, segments, stacked_fractions
 
@@ -2458,10 +2459,17 @@ def write_pdf_epub(src, output, cfg):
                 f"Pages without extracted text (inspect for scans/dividers): {empty_pages}"
             )
         title = (
-            cfg.get("title") or (doc.metadata.get("title") or "").strip() or src.stem
+            cfg.get("title") or pdf_title(doc.metadata.get("title"), src.stem)
         )
         source_author = (doc.metadata.get("author") or "").strip()
-        author = cfg.get("author", "").strip() or pdf_author(source_author) or "Unknown"
+        author = cfg.get("author", "").strip() or pdf_author(decode_library_field(source_author, "")) or "Unknown"
+        if not cfg.get("title") and title != (doc.metadata.get("title") or "").strip() and doc.metadata.get("title"):
+            warnings.append("Cleaned PDF title metadata. Verify the title before sharing.")
+        if not english and start_page == 1 and not cfg.get("author") and re.fullmatch(r"[a-zA-Z0-9_.-]+", author):
+            front = doc[0].get_text()
+            credits = re.findall(r"(?m)^[ \t]*([\u3400-\u9fff]{2,4})[ \t]+著[ \t]*$", front)
+            if len(credits) == 1 and title in front:
+                author = credits[0]
         if english and start_page == 1 and (title == src.stem or author == "Unknown"):
             front_title, front_author = front_metadata(doc, src.stem)
             if front_title and title == src.stem and not cfg.get("title"):

@@ -19,6 +19,7 @@ WORD = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
 # These Wingdings list markers have portable equivalents. Apply the mapping
 # only to Wingdings; the same private codes mean different things in other fonts.
 WINGDINGS_MARKERS = {
+    "\uf07a": "●",
     "\uf099": "•",  # Decorative bud used as a list bullet.
     "\uf0a7": "▪",  # Small solid square.
     "\uf0d8": "▸",  # Right-facing arrowhead.
@@ -93,10 +94,16 @@ def _span_text(spans):
             if any(chr(c) in text for c in SIMSUN_CODES):
                 spacing += sum(text.count(chr(c)) for c in SIMSUN_CODES)
                 text = text.translate(SIMSUN_CODES)
+        if font in {"symbol", "symbolmt"} and text.strip() == "\uf0b7":
+            text = "•"
+            replacements += 1
         if font == "wingdings-nk" and text.strip() == "n":
             text = "▪"
             replacements += 1
         if font in {"wingdings", "wingdings-regular"}:
+            if text.strip() == "z":  # Wingdings 0x7A, solid circle
+                text = text.replace("z", "•")
+                replacements += 1
             replacements += sum(char in WINGDINGS_MARKERS for char in text)
             text = text.translate(WINGDINGS_TRANSLATION)
         if "⁜" in text and SCALA_SPACE.fullmatch(font):
@@ -107,6 +114,15 @@ def _span_text(spans):
             comparisons += 1
         parts.append(text)
     text = "".join(parts).strip().replace("\uf02d", "–")
+    # Legacy PDF font 00 uses a private separator in decimal numbers and initials.
+    # Preserve unknown symbols for review rather than dropping meaningful text.
+    if "\ue010" in text and all(
+            FONT_SUBSET_PREFIX.sub("", s.get("font", "")) == "00"
+            for s in spans if "\ue010" in s["text"]):
+        text, count = re.subn(r'(?<=[“「])3\s*\ue010\s*15(?=[”」])', "3·15", text)
+        spacing += count
+        text, count = re.subn(r"(?<=\d)\s*\ue010\s*(?=\d)|(?<=[A-Z])\s*\ue010\s*(?=[A-Z])", ".", text)
+        spacing += count
     if "\ue011" in text and any(s["text"] == "\ue011" and
             FONT_SUBSET_PREFIX.sub("", s.get("font", "")).casefold() == "segoeuisymbol" for s in spans):
         text, count = re.subn(r"(?<=\d)\ue011(?=[е-яЕ-Я])", "-", text)

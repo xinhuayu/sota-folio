@@ -26,10 +26,10 @@ LANGUAGES = {
     "Keep scans without OCR": "und",
 }
 DEFAULT_KINDLE_FORMAT = "KFX"
-LOSSLESS_IMAGES = "Lossless (default)"
+LOSSLESS_IMAGES = "Lossless"
 JPEG_COMPATIBILITY = "JPEG compatibility (all images)"
 KFX_ADAPTIVE_INK = "Adaptive Ink (KFX)"
-KFX_GRAYSCALE = "Grayscale (KFX)"
+KFX_GRAYSCALE = "Grayscale (KFX default)"
 KFX_JPEG_OPTIMIZATION = "High-quality JPEG (KFX)"
 COMPRESS_MENU_LABEL = "Compress AZW3 images…"
 JPEG_MENU_LABEL = "JPEG compatibility for AZW3…"
@@ -121,7 +121,7 @@ def main():
     end_page = tk.StringVar()
     output_format = tk.StringVar(value=DEFAULT_KINDLE_FORMAT)
     output_hint = tk.StringVar()
-    image_mode = tk.StringVar(value=LOSSLESS_IMAGES)
+    image_mode = tk.StringVar(value=KFX_GRAYSCALE)
     settings_summary = tk.StringVar()
     azw3_compression = tk.StringVar(value="palmdoc")
     keep_full_page_scans = tk.BooleanVar(value=False)
@@ -147,7 +147,17 @@ def main():
     outcomes = []
     busy = False
 
+    previous_format = output_format.get()
+    last_kfx_mode = KFX_GRAYSCALE
+
     def update_options():
+        nonlocal previous_format, last_kfx_mode
+        if previous_format != output_format.get():
+            if previous_format == DEFAULT_KINDLE_FORMAT:
+                last_kfx_mode = image_mode.get()
+            elif output_format.get() == DEFAULT_KINDLE_FORMAT:
+                image_mode.set(last_kfx_mode)
+            previous_format = output_format.get()
         image_values = (LOSSLESS_IMAGES, JPEG_COMPATIBILITY)
         if output_format.get() == DEFAULT_KINDLE_FORMAT:
             image_values += (KFX_JPEG_OPTIMIZATION, KFX_GRAYSCALE, KFX_ADAPTIVE_INK)
@@ -790,7 +800,7 @@ def main():
                 stem = pinyin_title(src.stem) if romanize else src.stem
                 dest = available_output(dest, stem, suffix)
             source = local_path(src)
-            config = {"azw3_text_compression": text_compression, "remove_watermark": clean_watermark, "reader_formatting": clean_reader, "join_broken_paragraphs": join_fragments, "jpeg_compatibility": jpeg_images, "kfx_high_quality_images": optimize_kfx_jpegs, "kfx_grayscale": grayscale_kfx, "kfx_adaptive_ink": adaptive_ink}
+            config = {"azw3_text_compression": text_compression, "remove_watermark": clean_watermark, "reader_formatting": clean_reader, "join_broken_paragraphs": join_fragments, "jpeg_compatibility": jpeg_images, "kfx_high_quality_images": optimize_kfx_jpegs, "kfx_grayscale": grayscale_kfx, "keep_color_cover": True, "kfx_adaptive_ink": adaptive_ink}
             if equation_review:
                 config["equation_review"] = equation_review
             if source.suffix.lower() == ".pdf":
@@ -833,7 +843,7 @@ def main():
         start_job(sources, convert_one, "Converting",
                   "Checking sources and converting locally. Scanned books may take several minutes.")
 
-    def start_kfx_compression(high_quality=False, grayscale=False, adaptive_ink=False, inputs=None):
+    def start_kfx_compression(high_quality=False, grayscale=False, adaptive_ink=False, inputs=None, keep_color_cover=False):
         if busy:
             return
         inputs = inputs or tuple(Path(p) for p in filedialog.askopenfilenames(
@@ -855,7 +865,7 @@ def main():
             from sota_folio.pdf.converter import local_path
 
             return compress_kfx_images(local_path(source), local_path(folder / source.name),
-                                       high_quality=high_quality, grayscale=grayscale, adaptive_ink=adaptive_ink)
+                                       high_quality=high_quality, grayscale=grayscale, adaptive_ink=adaptive_ink, keep_color_cover=keep_color_cover)
 
         start_job(inputs, compress_one, "Compressing",
                   "Checking and optimizing KFX images. Only smaller copies are saved.")
@@ -1144,7 +1154,7 @@ def main():
             "with readable text when possible and crops detected artwork or unreadable "
             "areas. Turn on Keep full-page scans alongside text to keep the full scans.\n\n"
             "Tools → Open browser reader opens local EPUB, AZW3 and unencrypted KFX. Preview in browser is also available after saving a book. Use Contents, Pages or Search to inspect it.\n\n"
-            "Tools → Compress KFX images saves only smaller copies of KFX created by this app. Choose lossless, high-quality JPEG, grayscale or Adaptive Ink. Adaptive Ink reduces eligible grayscale JPEG drawings to 8 or 16 shades, leaving color artwork and covers alone. Contents, text and image dimensions are preserved.\n\n"
+            "Tools → Compress KFX images saves only smaller copies of KFX created by this app. KFX defaults to grayscale artwork with a color cover. Choose Lossless for color charts. Adaptive Ink reduces eligible grayscale JPEG drawings to 8 or 16 shades, leaving color artwork and covers alone. Contents, text and image dimensions are preserved.\n\n"
             "Tools → Compress AZW3 images makes smaller copies of existing, DRM-free "
             "AZW3 books. The results show the space saved for each book.\n\n"
             "Tools → JPEG compatibility for AZW3 makes separate copies with PNG and SVG "
@@ -1234,7 +1244,8 @@ def main():
     tools_menu.add_separator()
     kfx_tools = tk.Menu(tools_menu, tearoff=False)
     def add_kfx_modes(menu, inputs=None):
-        for label, mode in (("Lossless compression…", {}), ("High-quality JPEG compression…", {"high_quality": True}),
+        for label, mode in (("Grayscale artwork, keep color cover (default)…", {"grayscale": True, "keep_color_cover": True}),
+                            ("Lossless compression…", {}), ("High-quality JPEG compression…", {"high_quality": True}),
                             ("Grayscale all images and covers…", {"grayscale": True}),
                             ("Adaptive Ink for line drawings…", {"adaptive_ink": True})):
             menu.add_command(label=label, command=lambda options=mode: start_kfx_compression(inputs=inputs, **options))
@@ -1326,7 +1337,7 @@ def main():
     image_menu = ttk.Combobox(images_row, textvariable=image_mode, values=(LOSSLESS_IMAGES, JPEG_COMPATIBILITY, KFX_JPEG_OPTIMIZATION, KFX_GRAYSCALE, KFX_ADAPTIVE_INK), state="readonly", width=32)
     image_menu.pack(side="left")
     image_menu.bind("<<ComboboxSelected>>", lambda event: update_options())
-    ttk.Label(text_tab, text="Lossless keeps image detail. JPEG compatibility converts PNG and SVG.\nGrayscale includes covers. Adaptive Ink targets black-and-white drawings.", wraplength="450p").grid(row=4, column=0, sticky="w", pady=(8, 0))
+    ttk.Label(text_tab, text="Lossless keeps image detail. JPEG compatibility converts PNG and SVG.\nKFX grayscale keeps color covers. Adaptive Ink targets black-and-white drawings.", wraplength="450p").grid(row=4, column=0, sticky="w", pady=(8, 0))
 
     range_row = ttk.Frame(pdf_tab)
     range_row.grid(row=0, column=0, sticky="w")

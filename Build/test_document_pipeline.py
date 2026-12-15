@@ -421,6 +421,53 @@ def test_missing_resource_tolerance(root):
         raise AssertionError('A book of only placeholders should be rejected')
     assert not missing.exists()
 
+def test_library_metadata(root):
+    from sota_folio.convert.kfx.writer import _library_warnings
+
+    expected = ('书名', '作者')
+    assert not _library_warnings(expected, {'title':'书名', 'authors':['作者']})
+    assert len(_library_warnings(expected, {'title':'<ABCD>', 'authors':['wrong']})) == 2
+    assert len(_library_warnings(expected, {})) == 2
+    assert not _library_warnings(('Title', 'A & B'), {'title':'Title','authors':['A','B']})
+    plain = root / 'library.txt'
+    plain.write_text('A chapter with readable words.', encoding='utf8')
+    source = root / 'library.epub'
+    convert_book(plain, source)
+    book = root / 'encoded.epub'
+    with ZipFile(source) as old, ZipFile(book, 'w') as new:
+        for member in old.infolist():
+            data = old.read(member)
+            if member.filename.endswith('.opf'):
+                pkg = ET.fromstring(data)
+                pkg.find('{*}metadata/{*}title').text = '<' + 'Microsoft Word - 《书名》 .doc'.encode('gb18030').hex() + '>'
+                pkg.find('{*}metadata/{*}creator').text = '<' + '作者'.encode('utf-16').hex() + '>'
+                data = ET.tostring(pkg, encoding='utf8')
+            new.writestr(member, data)
+    dest = root / 'encoded.kfx'
+    report = convert_book(book, dest)
+    assert not report['validation']['metadata_warnings'], report
+    saved = inspect_kfx(dest)['metadata']
+    assert saved['title'] == '书名' and saved['authors'] == ['作者'], saved
+
+
+def test_portable_symbols(root):
+    from sota_folio.pdf.converter import pdf_title
+    from sota_folio.convert.epub.cleanup import list_glyph
+    assert pdf_title('<'+ 'Microsoft Word - 《书名》 .doc'.encode('gb18030').hex()+'>', 'fallback') == '书名'
+    assert pdf_title('<ABC>', 'fallback') == 'fallback'
+    assert list_glyph('symbol', '\uf0b7') == '•'
+    assert list_glyph('symbol', '\uf0a7') is None
+    source = root / 'Symbols.txt'
+    source.write_text('\uf0b7 Item one\n\nSearchable text \uf8ef and \U000f0002 survives.', encoding='utf8')
+    for ext in ('epub', 'kfx', 'azw3'):
+        dest = source.with_suffix('.'+ext)
+        report = convert_book(source, dest)
+        assert report['cleanup']['unresolved_symbols'] >= 2, report
+        assert report['cleanup']['portable_bullets'] >= 1
+        assert any('U+F8EF' in msg for msg in report['warnings'])
+        assert dest.is_file()
+
+
 def test_kfx_image_optimization(root):
     from sota_folio.convert.kfx.images import compress_kfx_images
 
@@ -453,9 +500,6 @@ def test_kfx_image_optimization(root):
     Image.new("RGBA", (18, 20), (25, 150, 230, 77)).save(alpha, "PNG")
     mono = Image.open(BytesIO(_grayscale_image(alpha.getvalue())))
     assert mono.mode == "LA" and mono.getchannel("A").getextrema() == (77, 77)
-    gray = root / "Grayscale.kfx"
-    summary = compress_kfx_images(book, gray, grayscale=True)
-    assert summary["grayscale_images"] and gray.stat().st_size < len(before)
     def media(path):
         data = path.read_bytes()
         for e in _container(data)[2]:
@@ -463,6 +507,21 @@ def test_kfx_image_optimization(root):
                 im = Image.open(BytesIO(data[e.start+21:e.start+e.length]))
                 im.load()
                 yield im.size, im.mode
+    default = root / "Default grayscale.kfx"
+    noise = Image.effect_noise((800, 900), 36)
+    Image.merge("RGB", (noise, noise, Image.new("L", noise.size, 255))).save(root / "blue.png")
+    page = root / "Blue.html"
+    page.write_text('<h1>Chapter</h1><p>Artwork.</p><img src="blue.png"/>', encoding="utf8")
+    result = convert_book(page, default)
+    assert result["validation"]["image_optimization"]["grayscale_images"] == 1
+    assert (noise.size, "L") in media(default)
+    color = root / "Color.kfx"
+    convert_book(page, color, {"kfx_grayscale": False})
+    assert default.stat().st_size < color.stat().st_size
+    assert any(size == noise.size and mode in ("RGB", "P") for size, mode in media(color)), list(media(color))
+    gray = root / "Grayscale.kfx"
+    summary = compress_kfx_images(book, gray, grayscale=True)
+    assert summary["grayscale_images"] and gray.stat().st_size < len(before)
     assert all(mode in ("L", "LA") for size, mode in media(gray))
     assert [size for size, mode in media(book)] == [size for size, mode in media(gray)]
     assert inspect_kfx(book)["toc"] == inspect_kfx(gray)["toc"]
@@ -530,6 +589,8 @@ def main():
   test_epub_recovery(root)
   test_cover_repair(root)
   test_missing_resource_tolerance(root)
+  test_library_metadata(root)
+  test_portable_symbols(root)
   test_kfx_image_optimization(root)
   test_unencrypted_kfx_output(root)
  with TemporaryDirectory() as temp:

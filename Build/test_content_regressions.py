@@ -37,7 +37,7 @@ NAV = '''<?xml version="1.0" encoding="utf-8"?>
 OPF = '''<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:5f0c3c1e-0000-4000-8000-000000000001</dc:identifier>
-<dc:title>Regression book</dc:title><dc:creator>Test</dc:creator><dc:language>en</dc:language>
+<dc:title>Document 02</dc:title><dc:creator>Test</dc:creator><dc:language>en</dc:language>
 <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>
 <manifest>
 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>

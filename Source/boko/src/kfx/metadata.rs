@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn test_metadata_field_extraction() {
         let meta = Metadata {
-            title: "Test Book".to_string(),
+            title: "Document 01".to_string(),
             authors: vec!["Author One".to_string()],
             language: "en".to_string(),
             description: Some("A description".to_string()),
@@ -407,7 +407,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(MetadataField::Title.extract(&meta), Some("Test Book"));
+        assert_eq!(MetadataField::Title.extract(&meta), Some("Document 01"));
         assert_eq!(
             MetadataField::FirstAuthor.extract(&meta),
             Some("Author One")
@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn test_build_category_entries() {
         let meta = Metadata {
-            title: "Test Book".to_string(),
+            title: "Document 01".to_string(),
             authors: vec!["Author".to_string()],
             language: "en".to_string(),
             ..Default::default()
@@ -436,7 +436,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .any(|(k, v)| *k == "title" && v == "Test Book")
+                .any(|(k, v)| *k == "title" && v == "Document 01")
         );
         assert!(entries.iter().any(|(k, v)| *k == "language" && v == "en"));
         assert!(entries.iter().any(|(k, v)| *k == "author" && v == "Author"));

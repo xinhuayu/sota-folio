@@ -94,7 +94,7 @@ def test_epub_recovery(root):
     source = root / 'broken.epub'
     package = '''<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
       <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-        <dc:title>Recovery sample</dc:title><dc:creator>Test Author</dc:creator>
+        <dc:title>Document 04</dc:title><dc:creator>Test Author</dc:creator>
         <dc:identifier id="uid">urn:uuid:2c41ee67-a54d-4d4a-b509-2c946ea40b2a</dc:identifier><dc:language>en</dc:language>
       </metadata>
       <manifest>
@@ -326,9 +326,9 @@ def test_cover_repair(root):
 
 def test_missing_resource_tolerance(root):
     source = root / 'missing resources.epub'
-    output = root / 'partial book.epub'
+    output = root / 'partial input.epub'
     metadata = '''<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-      <dc:title>Partial Book</dc:title><dc:creator>Test Author</dc:creator>
+      <dc:title>Document 03</dc:title><dc:creator>Test Author</dc:creator>
       <dc:identifier id="uid">partial-book</dc:identifier><dc:language>en</dc:language></metadata>'''
     package = f'''<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
       {metadata}<manifest>
@@ -394,7 +394,7 @@ def test_missing_resource_tolerance(root):
     again = convert_book(output, root / 'partial again.epub')
     assert not again['cleanup'].get('missing_resources_handled')
     for format in ('azw3', 'kfx'):
-        dest = root / ('partial book.' + format)
+        dest = root / ('partial input.' + format)
         convert_book(source, dest)
         if format == 'azw3':
             content = read_text(dest)
@@ -596,7 +596,7 @@ def main():
  with TemporaryDirectory() as temp:
   root=Path(temp);image=root/'diagram.png';im=Image.new('RGB',(240,160),'white');draw=ImageDraw.Draw(im);draw.line((20,130,220,130),fill='black',width=2);draw.line((20,130,20,10),fill='black',width=2);draw.text((30,20),'Figure 1: axes, labels, x = y + 2',fill='black');im.save(image)
   png=image.read_bytes();digest=hashlib.sha256(im.tobytes()).hexdigest()
-  html=root/'book.html';html.write_text('''<html><head><title>Sample book</title><meta name="author" content="Test Author"><style>@font-face{font-family:Fake;src:url(fake.ttf)} p{font-family:Fake;font-size:18px;line-height:2}.em{font:bold 12px Fake}</style></head><body><h1 id="one">Chapter One</h1><p>This is a deliberately broken sentence that should continue</p><p>naturally into its next fragment without a forced paragraph break.</p><div class="advertisement"><img src="https://ads.example.invalid/banner.png" alt="Advertisement">Buy now</div><figure><img src="diagram.png" alt="Real diagram with labelled axes"><figcaption>Real illustration caption</figcaption></figure><table><tr><th>Item</th><th>Value</th></tr><tr><td>A</td><td>42</td></tr></table><h2 id="two">Second section</h2><p>Equation x<sup>2</sup> + y<sub>1</sub> = 4.</p><p><a href="#one">Back to first section</a> and <a href="https://example.org/research">real research link</a></p><p><a rel="sponsored" href="https://ads.example.org">Sponsor link text</a></p></body></html>''',encoding='utf-8')
+  html=root/'book.html';html.write_text('''<html><head><title>Document 01</title><meta name="author" content="Test Author"><style>@font-face{font-family:Fake;src:url(fake.ttf)} p{font-family:Fake;font-size:18px;line-height:2}.em{font:bold 12px Fake}</style></head><body><h1 id="one">Chapter One</h1><p>This is a deliberately broken sentence that should continue</p><p>naturally into its next fragment without a forced paragraph break.</p><div class="advertisement"><img src="https://ads.example.invalid/banner.png" alt="Advertisement">Buy now</div><figure><img src="diagram.png" alt="Real diagram with labelled axes"><figcaption>Real illustration caption</figcaption></figure><table><tr><th>Item</th><th>Value</th></tr><tr><td>A</td><td>42</td></tr></table><h2 id="two">Second section</h2><p>Equation x<sup>2</sup> + y<sub>1</sub> = 4.</p><p><a href="#one">Back to first section</a> and <a href="https://example.org/research">real research link</a></p><p><a rel="sponsored" href="https://ads.example.org">Sponsor link text</a></p></body></html>''',encoding='utf-8')
   epub=root/'clean.epub';report=convert_book(html,epub)
   assert report['cleanup']['promotional_blocks_removed']>=1
   assert report['cleanup']['paragraphs_joined']>=1

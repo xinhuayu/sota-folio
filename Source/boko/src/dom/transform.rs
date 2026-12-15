@@ -787,7 +787,7 @@ mod tests {
 
     #[test]
     fn test_br_in_blockquote_verse() {
-        // Exact structure from epictetus.epub endnote 30
+        // Exact structure from the generated input endnote 30
         let dom = parse_html(
             r#"<html xmlns="http://www.w3.org/1999/xhtml">
             <body>

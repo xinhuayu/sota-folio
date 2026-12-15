@@ -257,7 +257,7 @@ pub(super) fn build_symbol_table_ion(local_symbols: &[String]) -> Vec<u8> {
 
 /// Build format capabilities ION.
 pub(super) fn build_format_capabilities_ion(has_text_content: bool) -> Vec<u8> {
-    // Reference shape (Kindle Previewer output, tests/fixtures/epictetus.kfx):
+    // Reference shape (Kindle Previewer output):
     // a LIST of `{$492: <capability key>, version: <int>}` structs. Readers
     // walk it with per-entry key lookups, so any other shape breaks them.
     // `kfxgen.textBlock 1` declares that text lives in $145 content
@@ -286,12 +286,11 @@ pub(super) fn build_format_capabilities_ion(has_text_content: bool) -> Vec<u8> {
 mod entity_structure_tests {
     use super::*;
     use crate::kfx::fragment::FragmentData;
-    use crate::model::Book;
 
     #[test]
     fn test_entity_order_matches_reference() {
         // Build KFX from EPUB and verify entity order matches Amazon reference
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let container_id = generate_container_id("test-seed");
         let mut ctx = ExportContext::new();
 
@@ -404,7 +403,7 @@ mod entity_structure_tests {
 
     #[test]
     fn test_chapter_entities_grouped_returns_correct_types() {
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let mut ctx = ExportContext::new();
 
         // Get first chapter
@@ -474,16 +473,15 @@ mod section_type_tests {
     use super::*;
     use crate::kfx::cover::{needs_standalone_cover, normalize_cover_path};
     use crate::kfx::fragment::FragmentData;
-    use crate::model::Book;
 
     /// When a standalone cover (c0) exists, the titlepage chapter (c1) should have
     /// type: text, NOT type: container. The container type is reserved for c0.
     #[test]
     fn test_titlepage_section_has_text_type_when_standalone_cover_exists() {
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let mut ctx = ExportContext::new();
 
-        // Verify this book needs a standalone cover (cover.jpg != titlepage.png)
+        // Verify this book needs a standalone cover (cover.png != titlepage.png)
         let asset_paths = book.list_assets();
         let cover_image = book
             .metadata()

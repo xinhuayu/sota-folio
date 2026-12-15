@@ -296,10 +296,10 @@ mod resource_export_tests {
 
     #[test]
     fn test_kfx_export_includes_images() {
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let (data, _) = build_kfx_container(&book).unwrap();
 
-        // KFX should be > 400KB (images alone are ~401KB)
+        // KFX should be > 400KB (images alone are over 400KB)
         assert!(
             data.len() > 400000,
             "KFX should include image data, got {} bytes",
@@ -310,14 +310,10 @@ mod resource_export_tests {
     #[test]
     fn test_kfx_asset_roundtrip() {
         // Export EPUB to KFX
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let (kfx_data, _) = build_kfx_container(&book).unwrap();
 
-        // Write to temp file and re-open
-        let temp_path = std::env::temp_dir().join("test_roundtrip.kfx");
-        std::fs::write(&temp_path, &kfx_data).unwrap();
-
-        let reimported = Book::open(&temp_path).unwrap();
+        let reimported = Book::from_bytes(&kfx_data, crate::Format::Kfx).unwrap();
         let assets: Vec<_> = reimported.list_assets().to_vec();
 
         // Load all assets and verify total size
@@ -327,9 +323,7 @@ mod resource_export_tests {
             .map(|d| d.len())
             .sum();
 
-        std::fs::remove_file(&temp_path).ok();
-
-        // Should have ~401KB of image data
+        // Should have over 400KB of image data
         assert!(
             total_size > 100000,
             "Expected > 100KB of assets from KFX, got {} bytes",
@@ -341,18 +335,17 @@ mod resource_export_tests {
 #[cfg(test)]
 mod anchor_resolution_tests {
     use super::*;
-    use crate::model::Book;
 
     #[test]
     fn test_cross_file_anchor_resolution_flow() {
-        // Test the full anchor resolution flow with epictetus.epub
+        // Test the full anchor resolution flow with the generated input
         // This EPUB has endnotes in endnotes.xhtml with links from the main text
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
 
         // Step 1: Resolve all links using centralized resolver
         let resolved = book.resolve_links().unwrap();
 
-        // Should have resolved links (enchiridion has links to endnotes)
+        // Should have resolved links
         assert!(!resolved.is_empty(), "Should have resolved some links");
 
         // Check for some broken links (external links won't resolve)
@@ -365,7 +358,7 @@ mod anchor_resolution_tests {
     fn test_anchor_symbol_reuse() {
         // Test that anchor symbols are consistent between link_to and anchor creation
         // This tests the core invariant of the anchor registry
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
 
         let mut ctx = ExportContext::new();
 
@@ -411,14 +404,14 @@ mod anchor_resolution_tests {
             }
         }
 
-        // If we get here, no internal links were found (shouldn't happen with epictetus.epub)
+        // If we get here, no internal links were found (shouldn't happen with the generated input)
         panic!("Should have found at least one internal link to verify");
     }
 
     #[test]
     fn test_anchor_entities_created_in_full_export() {
         // Test that anchor entities are actually created during full export
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let (kfx_data, _) = build_kfx_container(&book).unwrap();
 
         // Parse the KFX container to find anchor entities
@@ -446,7 +439,7 @@ mod anchor_resolution_tests {
         let anchor_count = index.iter().filter(|e| e.type_id == 266).count();
 
         // Should have anchors for internal links (endnotes, uncopyright, etc.)
-        // The EPUB has 42 endnotes from Enchiridion + some from other sections
+        // The generated input has 48 targets
         // Plus backlinks and other internal links
         assert!(
             anchor_count >= 40,

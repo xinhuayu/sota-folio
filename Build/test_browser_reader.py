@@ -16,7 +16,7 @@ from sota_folio.reader.__main__ import main
 class BrowserReaderTests(unittest.TestCase):
     def test_standalone_command_opens_book_and_stops(self):
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "sample ebook.epub"
+            source = Path(folder) / "document 01.epub"
             source.write_bytes(b"book selected on the command line")
             opened = []
 

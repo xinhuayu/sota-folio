@@ -85,7 +85,7 @@ pub fn get_chapter_image_path(chapter: &Chapter) -> Option<String> {
 /// Returns true if the EPUB has a cover image in metadata that differs
 /// from the image displayed in the first chapter. This happens when:
 /// - The EPUB has a cover image defined in metadata
-/// - The first chapter displays a different image (e.g., titlepage.png vs cover.jpg)
+/// - The first chapter displays a different image (e.g., titlepage.png vs cover.png)
 ///
 /// # Arguments
 /// * `cover_image_path` - The cover image path from EPUB metadata
@@ -201,8 +201,8 @@ pub fn build_cover_section(
 
 /// Normalize cover path to match asset paths.
 ///
-/// EPUB metadata may use a shorter path (e.g., "images/cover.jpg") while
-/// the asset list uses a full path (e.g., "epub/images/cover.jpg").
+/// EPUB metadata may use a shorter path (e.g., "images/cover.png") while
+/// the asset list uses a full path (e.g., "epub/images/cover.png").
 /// This matches by filename to find the correct asset path.
 pub fn normalize_cover_path(cover_path: &str, asset_paths: &[String]) -> String {
     if asset_paths.iter().any(|asset| asset == cover_path) {
@@ -229,13 +229,12 @@ pub fn normalize_cover_path(cover_path: &str, asset_paths: &[String]) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Book;
 
     #[test]
     fn test_is_image_only_chapter_with_css_hidden_text() {
-        // epictetus.epub titlepage has text hidden via CSS (display:none)
+        // the generated input titlepage has text hidden via CSS (display:none)
         // so the IR only contains the image
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let spine = book.spine();
 
         if let Some(first) = spine.first() {
@@ -249,7 +248,7 @@ mod tests {
 
     #[test]
     fn test_needs_standalone_cover() {
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let cover_path = book
             .metadata()
             .cover_image
@@ -260,7 +259,7 @@ mod tests {
         let first = spine.first().expect("should have spine");
         let chapter = book.load_chapter(first.id).unwrap();
 
-        // epictetus.epub has cover.jpg but titlepage shows titlepage.png
+        // the generated input has cover.png but titlepage shows titlepage.png
         assert!(
             needs_standalone_cover(&cover_path, &chapter),
             "should need standalone cover when images differ"
@@ -269,7 +268,7 @@ mod tests {
 
     #[test]
     fn test_get_chapter_image_path() {
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let spine = book.spine();
 
         if let Some(first) = spine.first() {

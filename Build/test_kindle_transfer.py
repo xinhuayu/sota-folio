@@ -32,7 +32,7 @@ def make_covered_kfx(root):
            <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/>
           </manifest><spine><itemref idref="body"/></spine></package>''')
         archive.writestr('body.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter</title></head>'
-                         '<body><p>The body of the sample book.</p></body></html>')
+                         '<body><p>Paragraph 01.</p></body></html>')
         archive.writestr('cover.png', cover.getvalue())
     write_kfx(epub, native, root)
     return native

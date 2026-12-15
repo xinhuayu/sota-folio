@@ -88,3 +88,42 @@ pub use export::{
 };
 pub use import::{ChapterId, Importer, SpineEntry};
 pub use io::{ByteSource, FileSource};
+
+#[cfg(test)]
+extern crate self as boko;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_support;
+
+// Exercise cover separation, large resources and cross-section navigation
+// without requiring an external file or writing to a shared temporary path.
+#[cfg(test)]
+fn generated_layout() -> Book {
+    use test_support::{Doc, EpubBuilder, Nav};
+    use std::io::Cursor;
+
+    let mut state = 42u32;
+    let pixels = image::RgbImage::from_fn(400, 400, |_, _| {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let [_, r, g, b] = state.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut png = Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut links = String::new();
+    let mut notes = String::new();
+    for n in 1..=48 {
+        links.push_str(&format!(r#"<p id="r{n}"><a href="endnotes.xhtml#n{n}">{n}</a></p>"#));
+        notes.push_str(&format!(r#"<p id="n{n}"><a href="body.xhtml#r{n}">{n}</a></p>"#));
+    }
+    EpubBuilder::new("Document 01")
+        .cover_png()
+        .image("images/titlepage.png", png.into_inner())
+        .css(".hidden { display: none; }")
+        .doc(Doc::new("text/titlepage.xhtml", "01",
+            r#"<div><span class="hidden">01</span><img src="../images/titlepage.png" alt="01"/></div>"#))
+        .doc(Doc::new("text/body.xhtml", "02", &links))
+        .doc(Doc::new("text/endnotes.xhtml", "03", &notes))
+        .nav(vec![Nav::new("02", "text/body.xhtml"), Nav::new("03", "text/endnotes.xhtml")])
+        .book()
+}

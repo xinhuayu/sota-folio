@@ -1340,13 +1340,13 @@ mod tests {
         let opf = r#"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>Test Book</dc:title>
+    <dc:title>Document 01</dc:title>
     <dc:creator>Author One</dc:creator>
     <dc:creator>Author Two</dc:creator>
     <dc:language>en</dc:language>
     <dc:identifier>urn:isbn:1234567890</dc:identifier>
     <dc:publisher>Test Publisher</dc:publisher>
-    <dc:description>A test book description.</dc:description>
+    <dc:description>Description 01.</dc:description>
     <dc:subject>Fiction</dc:subject>
     <dc:subject>Adventure</dc:subject>
     <dc:date>2024-01-15</dc:date>
@@ -1363,7 +1363,7 @@ mod tests {
 
         let result = parse_opf(opf).unwrap();
 
-        assert_eq!(result.metadata.title, "Test Book");
+        assert_eq!(result.metadata.title, "Document 01");
         assert_eq!(result.metadata.authors, vec!["Author One", "Author Two"]);
         assert_eq!(result.metadata.language, "en");
         assert_eq!(result.metadata.identifier, "urn:isbn:1234567890");
@@ -1373,7 +1373,7 @@ mod tests {
         );
         assert_eq!(
             result.metadata.description,
-            Some("A test book description.".to_string())
+            Some("Description 01.".to_string())
         );
         assert_eq!(result.metadata.subjects, vec!["Fiction", "Adventure"]);
         assert_eq!(result.metadata.date, Some("2024-01-15".to_string()));
@@ -1797,7 +1797,7 @@ mod tests {
         let opf = r#"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>Test Book</dc:title>
+    <dc:title>Document 01</dc:title>
     <dc:language>en</dc:language>
     <meta property="dcterms:modified">2024-01-15T12:00:00Z</meta>
   </metadata>
@@ -1819,7 +1819,7 @@ mod tests {
         let opf = r##"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>Test Book</dc:title>
+    <dc:title>Document 01</dc:title>
     <dc:language>en</dc:language>
     <dc:contributor id="contrib1">John Translator</dc:contributor>
     <meta refines="#contrib1" property="role" scheme="marc:relators">trl</meta>
@@ -1897,7 +1897,7 @@ mod tests {
         let opf = r##"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>Test Book</dc:title>
+    <dc:title>Document 01</dc:title>
     <dc:creator id="author1">Jane Doe</dc:creator>
     <meta refines="#author1" property="file-as">Doe, Jane</meta>
     <dc:language>en</dc:language>
@@ -1940,7 +1940,7 @@ mod tests {
         let opf = r##"<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>Test Book</dc:title>
+    <dc:title>Document 01</dc:title>
     <dc:language>en</dc:language>
     <dc:contributor id="c1">Translator Name</dc:contributor>
     <meta refines="#c1" property="role">trl</meta>

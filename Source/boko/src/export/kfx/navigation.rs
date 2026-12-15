@@ -680,8 +680,8 @@ mod tests {
 
     #[test]
     fn test_book_metadata_fragment_has_categorised_metadata() {
-        // Load a real book from fixtures
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        // Generate the metadata in memory
+        let book = crate::generated_layout();
         let ctx = ExportContext::new();
         let container_id = generate_container_id("test-seed");
 
@@ -751,7 +751,7 @@ mod tests {
     fn test_book_navigation_structure() {
         // Test that navigation has correct wrapper structure:
         // [{reading_order_name: default, nav_containers: [nav_container::{}...]}]
-        let book = Book::open("tests/fixtures/epictetus.epub").unwrap();
+        let book = crate::generated_layout();
         let mut ctx = ExportContext::new();
 
         // Collect spine info first to avoid borrow issues

@@ -1,4 +1,4 @@
-//! Shared test helpers: fixture loading, an in-memory EPUB builder for the
+//! Shared test helpers: an in-memory EPUB builder for the
 //! diverse corpus, roundtrip helpers, and a semantic book comparator.
 //!
 //! Integration test files opt in with `mod common;`. Not every helper is used by
@@ -13,20 +13,6 @@ use boko::export::Exporter;
 use boko::model::{Format, TocEntry};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
-
-// ---------------------------------------------------------------------------
-// Fixture loading
-// ---------------------------------------------------------------------------
-
-/// Absolute-ish path to a file under `tests/fixtures/`.
-pub fn fixture_path(name: &str) -> String {
-    format!("tests/fixtures/{name}")
-}
-
-/// Open a fixture by name (e.g. `"epictetus.epub"`).
-pub fn open_fixture(name: &str) -> Book {
-    Book::open(fixture_path(name)).unwrap_or_else(|e| panic!("open fixture {name}: {e}"))
-}
 
 // ---------------------------------------------------------------------------
 // Roundtrip helpers

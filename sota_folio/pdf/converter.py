@@ -76,6 +76,7 @@ FIELDS = {
     "figure_regions",
     "ocr",
     "ocr_language",
+    "ocr_engine",
     "ocr_start_page",
     "clean_ocr_background",
     "skip_blank_pages",
@@ -122,6 +123,8 @@ def load_config(path, pages):
         raise ValueError("title and author must be strings")
     if cfg.get("columns", "auto") not in ("auto", "single", "two"):
         raise ValueError("columns must be auto, single, or two")
+    if cfg.get("ocr_engine", "auto") not in ("auto", "windows"):
+        raise ValueError("ocr_engine must be auto or windows")
     if cfg.get("ocr", "auto") not in ("auto", "off", "force"):
         raise ValueError("ocr must be auto, off or force")
     if cfg.get("azw3_text_compression", "palmdoc") not in {"palmdoc", "compact"}:
@@ -397,7 +400,7 @@ def crop_text_key(text):
     return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
 
 
-def duplicate_scan_crops(doc, candidates, language):
+def duplicate_scan_crops(doc, candidates, language, engine="auto"):
     """Confirm short crops against the nearby text from the same PDF page."""
     if not candidates:
         return set()
@@ -414,7 +417,7 @@ def duplicate_scan_crops(doc, candidates, language):
             captures.append((number, clip, raster.x / 2.5, raster.y / 2.5))
         try:
             recognized = local_ocr(
-                crops, range(1, len(crops) + 1), language, minimum_characters=1
+                crops, range(1, len(crops) + 1), language, minimum_characters=1, engine=engine
             )
         except (OcrLanguageUnavailable, OSError, ValueError):
             # Without confirmation, retain ambiguous crops.
@@ -670,7 +673,7 @@ def artwork_caption(lines, rect):
     return []
 
 
-def detect_book_language(source):
+def detect_book_language(source, engine="auto"):
     """Choose the predominant book language from sampled text and local OCR."""
     with fitz.open(source) as doc:
         if doc.needs_pass:
@@ -692,7 +695,7 @@ def detect_book_language(source):
             # to another installed recognizer on an English-only PC.
             for language in ("zh-Hans-CN", "zh-TW", "en-US"):
                 try:
-                    recognized = local_ocr(doc, scanned, language)
+                    recognized = local_ocr(doc, scanned, language, engine=engine)
                 except OcrLanguageUnavailable:
                     continue
                 if recognized:
@@ -1773,7 +1776,7 @@ def validate_pdf_page_range(page_count, start_page=None, end_page=None):
 def write_pdf_epub(src, output, cfg):
     cfg = dict(cfg)
     if "ocr_language" not in cfg:
-        cfg["ocr_language"] = detect_book_language(src)
+        cfg["ocr_language"] = detect_book_language(src, cfg.get("ocr_engine", "auto"))
     ocr_language = cfg["ocr_language"]
     english = ocr_language.lower().split("-")[0] != "zh"
     traditional = ocr_language.lower() == "zh-tw"
@@ -1894,15 +1897,24 @@ def write_pdf_epub(src, output, cfg):
             scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and p not in plates and (
                 ocr_candidate(doc[p - 1]) or cfg.get("ocr") == "force" and any(
                     scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info()))]
+        ocr_stats = {}
+        ocr_options = dict(clean_background=cfg.get("clean_ocr_background", True),
+                           engine=cfg.get("ocr_engine", "auto"), stats=ocr_stats)
         try:
-            ocr_lines = local_ocr(doc, scan_pages, ocr_language, clean_background=cfg.get("clean_ocr_background", True))
+            ocr_lines = local_ocr(doc, scan_pages, ocr_language, **ocr_options)
         except OcrLanguageUnavailable:
             if not traditional:
                 raise
-            ocr_lines = local_ocr(doc, scan_pages, "zh-Hans-CN", clean_background=cfg.get("clean_ocr_background", True))
+            ocr_lines = local_ocr(doc, scan_pages, "zh-Hans-CN", **ocr_options)
             warnings.append(
                 "Traditional Chinese Windows OCR is unavailable. Used the installed Chinese recognizer offline. Review Traditional character recognition."
             )
+        if ocr_stats.get("paddle_unavailable"):
+            warnings.append("PaddleOCR unavailable. Used Windows OCR for remaining scanned pages.")
+        if ocr_stats.get("uncertain", 0) > ocr_stats.get("retried", 0):
+            warnings.append("Medium could not retry some regions. Kept Small readings for review.")
+        if ocr_stats.get("windows_unavailable"):
+            warnings.append("Windows OCR fallback unavailable. Retained the affected scans as images where possible.")
         ocr_folios = ocr_folio_boxes(doc, sorted(pages), ocr_lines)
         scan_page_set = set(scan_pages)
         cleaned_images = set()
@@ -2038,7 +2050,7 @@ def write_pdf_epub(src, output, cfg):
                     if nearby:
                         candidates.append((p, box, nearby))
             duplicates = (
-                duplicate_scan_crops(doc, candidates, ocr_language)
+                duplicate_scan_crops(doc, candidates, ocr_language, cfg.get("ocr_engine", "auto"))
                 if cfg.get("ocr", "auto") != "off"
                 else set()
             )
@@ -2615,6 +2627,7 @@ def write_pdf_epub(src, output, cfg):
         },
         "two_column_pages": two_column_pages,
         "ocr_pages": sorted(ocr_lines.keys() & pages),
+        "ocr_details": ocr_stats,
         "ocr_start_page": ocr_start_page,
         "blank_scan_pages_skipped": blank_scan_pages,
         "landscape_plates": sorted(plates),

@@ -1,10 +1,11 @@
-"""Scan detection, image cleanup, and local Windows OCR."""
+"""Scan detection, image cleanup, and offline OCR."""
 
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -120,7 +121,89 @@ def confident_blank_scan(page):
     return sum(histogram[:235]) < max(12, leveled.width * leveled.height * 0.00002)
 
 
-def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=True):
+def _paddle_pages(doc, pages, minimum, clean_background, stats):
+    from .paddle_worker import PACK
+
+    recognized = {}
+    if not (PACK / "small_det.onnx").is_file():
+        stats["paddle_unavailable"] = True
+        return recognized
+    for first in range(0, len(pages), 16):
+        batch = pages[first:first+16]
+        with tempfile.TemporaryDirectory(prefix="folio-ocr-") as folder:
+            images, output = Path(folder)/"in", Path(folder)/"out"
+            images.mkdir()
+            output.mkdir()
+            scales = {}
+            for p in batch:
+                page = doc[p-1]
+                scale = min(2.7, 3200 / max(page.rect.width, page.rect.height))
+                scales[p] = scale
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+                image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+                if clean_background:
+                    image = clean_ocr_image(image)
+                image.save(images / f"{p}.png", compress_level=1)
+            failed = False
+            try:
+                subprocess.run([sys.executable, "-B", "-X", "utf8", "-m",
+                                "sota_folio.pdf.paddle_worker", str(images), str(output)],
+                               cwd=Path(__file__).resolve().parents[2], timeout=90 + 45*len(batch),
+                               capture_output=True, check=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError):
+                failed = True
+            for p in batch:
+                try:
+                    result = json.loads((output / f"{p}.json").read_text("utf8"))
+                    counters = result["stats"]
+                    lines = []
+                    for row in result["rows"]:
+                        coords = {k: row[k]/scales[p] for k in ("x", "y", "right", "bottom")}
+                        if not (coords["right"] > coords["x"] and coords["bottom"] > coords["y"]):
+                            continue
+                        lines.append(dict(text=row["text"].strip(), **coords,
+                                          size=coords["bottom"] - coords["y"], words=[]))
+                    for key in ("uncertain", "retried", "changed"):
+                        stats[key] = stats.get(key, 0) + counters[key]
+                    if sum(c.isalnum() for line in lines for c in line["text"]) >= minimum:
+                        recognized[p] = lines
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    continue
+            if failed:
+                stats["paddle_unavailable"] = True
+                break
+    return recognized
+
+
+def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=True,
+              engine="auto", stats=None):
+    """Retain successful pages if a native worker fails partway through a book."""
+    if not pages:
+        return {}
+    if stats is None:
+        stats = {}
+    recognized = {}
+    if engine == "auto" and language.lower().split("-")[0] in {"zh", "en", "ja"}:
+        recognized = _paddle_pages(doc, pages, minimum_characters, clean_background, stats)
+    stats["paddle_pages"] = sorted(recognized)
+    pending = [p for p in pages if p not in recognized]
+    stats["windows_attempted"] = pending
+    if pending:
+        try:
+            windows = _windows_ocr(doc, pending, language, minimum_characters=minimum_characters,
+                                   clean_background=clean_background)
+        except (OSError, ValueError):
+            if not recognized:
+                raise
+            stats["windows_unavailable"] = True
+        else:
+            stats["windows_pages"] = sorted(windows)
+            recognized.update(windows)
+    return recognized
+
+
+def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_background=True):
     if not pages:
         return {}
     system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))

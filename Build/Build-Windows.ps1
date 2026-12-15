@@ -54,6 +54,7 @@ try {
     if ($Target -eq 'Portable') {
         Invoke-Checked $Python ($pythonArgs + @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'make_release.py'), $PortableZip, $SourceZip, '--cargo', $Cargo)) 'Portable release build'
     } else {
+        Invoke-Checked $Python ($pythonArgs + @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'prepare_ocr.py'))) 'Offline OCR preparation'
         $verifyTcl = "import tkinter; print(tkinter.Tcl().eval('info patchlevel'))"
         Invoke-Checked $Python ($pythonArgs + @('-c', $verifyTcl)) 'Tcl/Tk initialization'
         $venvPython = Join-Path $root '.venv\Scripts\python.exe'

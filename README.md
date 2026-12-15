@@ -10,13 +10,24 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## Quick start
 
-1. In GitHub **Releases**, download **sota-folio-windows-x64.zip**. Use 64-bit Windows 10 or 11.
+1. Download [the portable Windows ZIP](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip). Use 64-bit Windows 10 or 11.
 2. Right-click the ZIP and choose **Extract All**. Open the extracted **Sota Folio** folder and double-click **Open Sota Folio.cmd**.
 3. Drop files from Windows Explorer onto the main window or click **Choose files**, choose your output format, and click **Convert and save**. KFX is selected by default for Kindle. Choose EPUB for an editable ebook or optional AI review.
 
 The large drop area at the bottom doubles as a file picker. Once you select books, it shows the queue and conversion progress. Drop more files onto the queue to add them to a waiting batch. Duplicate paths are ignored. **Clear** empties the selection. A drop after a completed job starts a new selection. Drop existing KFX books separately to choose a compression mode and output folder.
 
-The ZIP includes Python and the conversion tools. You can convert books offline after extraction. For scanned PDFs, install the Windows OCR language packs for the languages you plan to convert.
+The ZIP includes Python, the conversion tools and the OCR models. Conversion runs locally without an API key. Extract the entire folder so the app can find the models.
+
+## Scanned PDFs in v0.1.11
+
+**Automatic OCR** keeps usable PDF text and runs PaddleOCR v6 Small on scanned pages. Medium rereads uncertain regions. Sōta Folio keeps the original reading when the second pass offers too little improvement. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
+
+- **For a long scan**, try a short page range first. Include a page with small numbers or a complex table. Review the output before converting the entire book.
+- **For faster recognition**, install the Windows OCR language pack for the book and select **Optional settings → PDF pages and OCR → Advanced OCR and blank-page settings → Use Windows OCR only**. The same language pack enables automatic fallback.
+- **For a poor existing text layer**, select **Re-recognize scanned pages with an existing OCR layer**. Set the OCR start page to skip scanned front matter while keeping those pages as images.
+- **To check results**, review the summary and conversion report. A retry counts a region that Medium examined. A change counts a different reading the converter accepted. Neither guarantees accuracy. Compare decimals, names and table labels with the scan.
+
+OCR runs offline. Optional AI review is a separate step that requires a key and permission to send content.
 
 ## Sōta Folio in use
 
@@ -24,7 +35,7 @@ The ZIP includes Python and the conversion tools. You can convert books offline 
 
 ## What it does
 
-- **Recover text from scans.** Reuse a usable PDF text layer or recognize text with the Windows OCR language packs. Correct reading order, reconnect paragraphs and split words, and remove repeated page headings and folios. Choose a physical PDF page range or an OCR start page.
+- **Recover text from scans.** Use offline PaddleOCR v6 to recognize scanned pages. Sōta Folio reconstructs reading order, joins broken paragraphs and words, and removes repeated page headings and page numbers.
 - **Preserve book layouts.** For PDFs without bookmarks, Sōta Folio can recognize numbered English chapter headings even when the letters are spaced apart. It groups hanging index entries by column and renders rotated tables and diagrams with their labels as a single image. Text inside these images stays fixed when you resize the surrounding paragraphs.
 - **Customize EPUB.** Adjust paragraph cleanup, reader typography, whitespace, and image handling. The app can remove embedded fonts, repair cover information, and retain real diagrams and equations. An EPUB validated at this stage is the shared input for the other export formats.
 - **Export with modified Boko.** Write reflowable, unencrypted KFX locally. The bundled Rust source handles nested contents, EPUB body anchors, illustration destinations, and a readable opening. It preserves publisher index markers and multiple authors, repairs legacy cover links, and reports unresolved links. Invalid print page references are listed in the conversion report.

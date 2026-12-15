@@ -4,6 +4,18 @@ Build from a clean checkout of the revision you plan to tag. Keep the previous r
 
 Before publishing, compare both ZIPs with **SHA256SUMS.txt** and check the portable hash in **SOURCE-MANIFEST.json** inside the source ZIP. Inspect the archive entries for user paths, credentials, review data, books, and converted files. Regression tests should generate synthetic inputs in temporary folders.
 
+## Verify offline OCR
+
+The portable ZIP must include `runtime/ocr` with both Small models, the Medium recognizer, the dictionary and the Windows inference libraries. The source ZIP includes the setup script, pinned wheel list, model checksums and license notices. A first build from an older release without the pack needs network access to prepare it.
+
+Run the packaged OCR test from the extracted Sota Folio directory.
+
+```powershell
+.\runtime\python.exe -B -X utf8 -m Build.test_paddle_ocr
+```
+
+Check a scanned page with the network disconnected. Confirm the report lists PaddleOCR pages and verify Windows fallback separately with its language pack installed.
+
 ## Release assets
 
 Attach these files to the same tagged GitHub Release.

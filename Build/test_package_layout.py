@@ -100,7 +100,7 @@ def main():
 
     with pymupdf.open() as document, patch.object(scanner.subprocess, "run", side_effect=fake_ocr):
         document.new_page()
-        lines = scanner.local_ocr(document, [1], "en-US")
+        lines = scanner.local_ocr(document, [1], "en-US", engine="windows")
     assert lines[1][0]["text"] == "Readable scanned line"
 
     def fake_usb(command, **kwargs):

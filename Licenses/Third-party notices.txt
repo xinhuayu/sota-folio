@@ -30,3 +30,16 @@ Tcl/Tk, and native image dependencies.
 
 Sōta Folio's application code is licensed separately under
 AGPL-3.0-only. See the root LICENSE.
+
+Offline OCR
+PaddlePaddle PP-OCRv6 Small detection and recognition, Medium recognition
+and shared character dictionary. The dictionary is extracted from the Small
+recognition configuration. See PaddleOCR-Apache-2.0.txt.
+https://github.com/PaddlePaddle/PaddleOCR
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx
+
+ONNX Runtime, OpenCV, NumPy, pyclipper, packaging, protobuf and flatbuffers
+include their notices in runtime/ocr/lib. Build/ocr-wheels.json records
+the pinned wheel downloads and SHA-256 hashes.

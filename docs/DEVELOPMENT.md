@@ -7,7 +7,28 @@
 - Stable Rust for `x86_64-pc-windows-msvc` and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. The Kindle USB helper uses the Windows .NET Framework C# compiler.
 - OpenSSL or Git for Windows with OpenSSL for a checked build.
 
-Install the Windows OCR language packs you plan to use. The first source build needs internet access to fetch pinned Python wheels and locked Rust crates. A build can take several minutes. For immediate use, extract the prebuilt portable ZIP and open **Open Sota Folio.cmd**.
+## Local OCR setup
+
+Install the appropriate Windows OCR language packs to enable fallback. The first build runs `Build/prepare_ocr.py` to create `runtime/ocr`. The script downloads Windows x64 wheels from PyPI and the official PP-OCRv6 models from Hugging Face. It verifies their SHA-256 hashes and extracts the shared character dictionary. Python dependencies for inference stay in `runtime/ocr/lib`, separate from the rest of the app.
+
+The pack contains the Small detector and recognizer and the Medium recognizer. Medium uses the same detected regions. The portable app runs these models on the CPU in a separate local process. Conversion never downloads a model. A release pair that already contains the pack can supply it for the next build.
+
+### PDF configuration
+
+| Option | Behavior |
+|---|---|
+| `ocr_engine="auto"` | Use PaddleOCR for Chinese, English and Japanese scans. Try Windows OCR on pages without enough usable text. |
+| `ocr_engine="windows"` | Use Windows OCR directly. |
+| `ocr="off"` | Skip recognition during page extraction. Specify `ocr_language` to skip automatic language detection as well. |
+| `ocr="force"` | Recognize scanned pages again even when a text layer exists. |
+
+Medium retries a region when its mean score is below 0.90 or its lowest character score is below 0.75. A replacement must improve the mean by more than 0.015, score at least 0.75 on average, preserve or improve the minimum score, and retain at least three quarters of the original length. These thresholds are heuristics. If Medium is unavailable the app keeps Small’s reading.
+
+The report’s `ocr_details` section lists physical PDF pages processed by each engine, Windows fallback attempts, uncertain regions, retries and changes. Counts cover page extraction. Language detection and secondary image checks are separate.
+
+## Build prerequisites
+
+The first source build needs internet access to fetch pinned Python wheels and locked Rust crates. A build can take several minutes. For immediate use, extract the prebuilt portable ZIP and open **Open Sota Folio.cmd**.
 
 ## Build and open from source
 

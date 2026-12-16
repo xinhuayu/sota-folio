@@ -12,7 +12,7 @@ from sota_folio.convert.kfx.writer import _run
 from sota_folio.convert.pipeline import convert_book
 from sota_folio.pdf.converter import convert, page_artwork, page_lines, scanned_artwork
 from sota_folio.pdf.illustrations import caption_kind, line_rect, scan_illustrations, source_notes
-from sota_folio.pdf.text import pdf_lines
+from sota_folio.pdf.text import pdf_lines, _span_text
 
 
 def chapter_figures(book):
@@ -49,6 +49,27 @@ def test_single_column_chart(root):
         sections = [ET.fromstring(archive.read(n)) for n in archive.namelist() if re.search(r'/s\d+\.xhtml$', n)]
         credit = next(c for s in sections for c in s.findall('.//{*}figcaption'))
         assert 'Source: original measurements.' in ''.join(credit.itertext())
+
+
+def test_indexed_jpx(root):
+    source, output = root / 'indexed.pdf', root / 'indexed.epub'
+    palette_indices = Image.new('L', (180, 60), 0)
+    palette_indices.paste(1, (90, 0, 180, 60))
+    buffer = BytesIO()
+    palette_indices.save(buffer, 'JPEG2000', irreversible=False)
+    with fitz.open() as document:
+        document.new_page().insert_text((70, 100), 'Introduction.')
+        page = document.new_page()
+        page.insert_text((70, 100), 'One channel holds indices into a color palette.')
+        xref = page.insert_image(fitz.Rect(70, 180, 250, 240), stream=buffer.getvalue())
+        document.xref_set_key(xref, 'ColorSpace', '[/Indexed /DeviceRGB 1 <FF00000000FF>]')
+        page.insert_text((70, 259), 'Figure 1. Red and blue.')
+        document.save(source)
+    convert(source, output, {'ocr': 'off', 'ocr_language': 'en-US'})
+    [(_, image)] = list(chapter_figures(output))
+    assert image.size == (180, 60)
+    assert image.getpixel((20, 30)) == (255, 0, 0)
+    assert image.getpixel((160, 30)) == (0, 0, 255)
 
 
 def test_rotated_image_occurrence(root):
@@ -380,7 +401,10 @@ def main():
              text="Populat ion/.")
  assert source_notes([credit, url, tail], fitz.Rect(60, 100, 510, 359)) == [credit, url, tail]
  with TemporaryDirectory() as tmp:
+  assert _span_text([{"text": " \x00"}])[0] == ""
+  assert _span_text([{"text": "a\x00b"}])[0] == "a\x00b"
   test_single_column_chart(Path(tmp))
+  test_indexed_jpx(Path(tmp))
   test_rotated_image_occurrence(Path(tmp))
   test_chart_label_margins(Path(tmp))
   test_cmyk_jpeg2000_image(Path(tmp))

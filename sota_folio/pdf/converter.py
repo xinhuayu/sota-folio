@@ -2293,14 +2293,21 @@ def write_pdf_epub(src, output, cfg):
                         # mirrored. Render this occurrence in page coordinates.
                         asset = ("transformed-image", p, index)
                     elif xref and asset not in assets:
-                        image = doc.extract_image(xref)
-                        if image.get("smask") or im.get("has-mask"):
-                            asset, image = ("masked-image", p, index), None
-                        elif image["ext"] not in IMAGE_FORMATS:
-                            pix = fitz.Pixmap(doc, xref)
-                            if pix.colorspace and pix.colorspace.n > 3:
-                                pix = fitz.Pixmap(fitz.csRGB, pix)
-                            image = {"ext": "png", "image": pix.tobytes("png")}
+                        try:
+                            image = doc.extract_image(xref)
+                            if not image or image.get("smask") or im.get("has-mask"):
+                                asset, image = ("masked-image", p, index), None
+                            elif image["ext"] not in IMAGE_FORMATS:
+                                pix = fitz.Pixmap(doc, xref)
+                                # Indexed JPX can report one component even when
+                                # its palette maps to spot colors. Resolve it first.
+                                if pix.colorspace and pix.colorspace.name not in ("DeviceGray", "DeviceRGB"):
+                                    pix = fitz.Pixmap(fitz.csRGB, pix)
+                                image = {"ext": "png", "image": pix.tobytes("png")}
+                        except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
+                            # Render this placement with its PDF color and mask context.
+                            asset, image = ("rendered-image", p, index), None
+                            warnings.append(f"Rendered embedded artwork from the PDF page on page {p}.")
                     add_artwork(rect, asset, image)
                     if background and p in ocr_lines:
                         ocr_artwork_pages.add(p)

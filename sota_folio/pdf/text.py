@@ -114,6 +114,10 @@ def _span_text(spans):
             comparisons += 1
         parts.append(text)
     text = "".join(parts).strip().replace("\uf02d", "–")
+    # Some PDFs emit a standalone NUL row at each line break. Keep
+    # embedded NULs for XML repair because they can represent lost glyphs.
+    if "\x00" in text and not text.replace("\x00", "").strip():
+        text = ""
     # Legacy PDF font 00 uses a private separator in decimal numbers and initials.
     # Preserve unknown symbols for review rather than dropping meaningful text.
     if "\ue010" in text and all(

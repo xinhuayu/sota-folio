@@ -30,7 +30,7 @@ def convert_book(source,destination,config=None,force=False):
    error.add_note('Conversion report: '+path)
   raise
  report['status']=report.get('validation',{}).get('status','passed')
- if report['preflight']['issues'] or report['repairs'] or report.get('warnings') or report.get('ocr_details'):
+ if report.get('pdf_cleanup',{}).get('removed_pages') or report['preflight']['issues'] or report['repairs'] or report.get('warnings') or report.get('ocr_details'):
   path=save_conversion_report(dest,report)
   if path:report['report_path']=path
   else:report.setdefault('warnings',[]).append('The book was saved, but the conversion report could not be written.')

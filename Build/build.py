@@ -14,7 +14,7 @@ PACKAGE_ROOT = "Sota Folio"
 ZIP_NAME = "sota-folio-windows-x64.zip"
 APP_FILES = (
     "Open Sota Folio.cmd", "Open Sota Folio Reader.cmd", "Build Sota Folio.cmd", "README.md", "LICENSE",
-    "Build/build.py", "Build/KindleUsb.cs", "Build/prepare_ocr.py", "Build/ocr-wheels.json",
+    "Build/build.py", "Build/KindleUsb.cs", "Build/prepare_ocr.py", "Build/ocr-wheels.json", "Build/cleanup-wheels.json",
     "Build/Prepare-Windows.ps1", "Build/Build-Windows.ps1", "Build/make_release.py",
     "requirements.txt", "docs/DEVELOPMENT.md", "docs/AI_REVIEW.md", "docs/RELEASING.md",
     "docs/images/sota-folio-in-use.png",
@@ -22,7 +22,7 @@ APP_FILES = (
 )
 APP_TREES = ("sota_folio", "Licenses", "Source/boko", "Source/fonts")
 TESTS = (
-    "test_cancellation", "test_paddle_ocr", "test_publisher_layout",
+    "test_pdf_cleanup", "test_cancellation", "test_paddle_ocr", "test_publisher_layout",
     "test_azw3_structure", "test_compact_azw3", "test_text_boundaries", "test_pdf_page_ranges",
     "test_kindle_transfer", "test_image_quality", "test_review_fixes", "test_scan_headings",
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",
@@ -39,7 +39,7 @@ RUNTIME_FILES = (
     "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt", "kindle_usb.exe",
     "boko/boko.exe", "boko/STIXTwoMath-Regular.otf",
 )
-RUNTIME_TREES = ("Lib", "DLLs", "packages", "tcl", "turbojpeg", "ocr")
+RUNTIME_TREES = ("Lib", "DLLs", "packages", "tcl", "turbojpeg", "ocr", "cleanup")
 EXCLUDED_PARTS = {"__pycache__", "target", ".git", "work", "dist", "source-pages", "vendor"}
 PRIVATE_SUFFIXES = {".pyc", ".pyo", ".pdf", ".epub", ".azw", ".azw3", ".kfx", ".mobi", ".prc",
                     ".docx", ".pem", ".key", ".pfx", ".p12", ".log", ".pdb"}
@@ -106,7 +106,7 @@ def build_zip():
                     raise ValueError(f"ZIP integrity check failed: {corrupt}")
                 archive.extractall(unpacked)
             release = Path(unpacked) / PACKAGE_ROOT
-            for test in ("test_runtime_security", "test_package_layout", "test_browser_reader", "test_paddle_ocr"):
+            for test in ("test_pdf_cleanup", "test_runtime_security", "test_package_layout", "test_browser_reader", "test_paddle_ocr"):
                 subprocess.run([str(release / "runtime" / "python.exe"), "-B", "-X", "utf8",
                                 "-m", f"Build.{test}"], cwd=release, check=True)
         destination = output / ZIP_NAME

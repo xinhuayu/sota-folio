@@ -43,3 +43,9 @@ https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx
 ONNX Runtime, OpenCV, NumPy, pyclipper, packaging, protobuf and flatbuffers
 include their notices in runtime/ocr/lib. Build/ocr-wheels.json records
 the pinned wheel downloads and SHA-256 hashes.
+
+PDF cleanup uses the local pdfwatermark 0.4.0 code adapted for Sōta Folio.
+pikepdf 10.18.5 (MPL-2.0) and lxml 6.2.1 include license notices in
+runtime/cleanup. Build/cleanup-wheels.json pins the unmodified Windows wheels.
+https://pypi.org/project/pikepdf/10.18.5/
+https://pypi.org/project/lxml/6.2.1/

@@ -9,7 +9,9 @@
 
 ## Local OCR setup
 
-Install the appropriate Windows OCR language packs to enable fallback. The first build runs `Build/prepare_ocr.py` to create `runtime/ocr`. The script downloads Windows x64 wheels from PyPI and the official PP-OCRv6 models from Hugging Face. It verifies their SHA-256 hashes and extracts the shared character dictionary. Python dependencies for inference stay in `runtime/ocr/lib`, separate from the rest of the app.
+Install the appropriate Windows OCR language packs to enable fallback. The first build runs `Build/prepare_ocr.py` to create `runtime/ocr`. The script downloads Windows x64 wheels from PyPI and the official PP-OCRv6 models from Hugging Face. It verifies their SHA-256 hashes and extracts the shared character dictionary. The PDF cleaner shares NumPy and packaging from `runtime/ocr/lib`. The same setup script installs pikepdf and lxml in `runtime/cleanup` using the Windows wheels and SHA-256 hashes in `Build/cleanup-wheels.json`. Run setup again when updating an older checkout. The portable package runs offline.
+
+The PDF importer uses `sota_folio/pdf/preprocess.py` before language detection. Set `remove_watermark` or `clean_ocr_background` to false to disable the corresponding step. The command-line converter accepts `--no-promotion-cleanup` to disable overlay and promotional cleanup. Reports record physical page numbers under `pdf_cleanup` and `ocr_details.paper_whitened_pages`. Source maps keep the original PDF hash. The manual cleaner runs in a separate process with `python -m sota_folio.pdf.cleaner.gui`.
 
 The pack contains the Small detector and recognizer and the Medium recognizer. Medium uses the same detected regions. The portable app runs these models on the CPU in a separate local process. Conversion never downloads a model. A release pair that already contains the pack can supply it for the next build.
 

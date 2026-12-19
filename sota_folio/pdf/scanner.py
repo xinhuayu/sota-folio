@@ -101,7 +101,29 @@ def scan_table_rotation(page):
     return 90 if vertical > 0.55 and vertical > horizontal * 1.25 else 0
 
 
-def clean_ocr_image(gray):
+def clean_ocr_image(gray, stats=None, page=None):
+    """Whiten only the OCR raster. Never replace the page used for illustrations."""
+    try:
+        from .cleaner.background import whiten
+        cleaned = whiten(gray, "light")
+        if cleaned is not None:
+            # Preserve faint strokes when the paper estimate is uncertain.
+            import numpy as np
+            before, after = np.asarray(gray), np.asarray(cleaned)
+            dark = before < 128
+            if not np.any(dark & (after > 190)) and cleaned.size == gray.size:
+                if stats is not None and page is not None:
+                    pages = stats.setdefault("paper_whitened_pages", [])
+                    if page not in pages:
+                        pages.append(page)
+                return cleaned
+    except (ImportError, OSError, ValueError, RuntimeError, ArithmeticError):
+        if stats is not None:
+            stats["paper_cleanup_fallback"] = True
+    return _level_ocr_image(gray)
+
+
+def _level_ocr_image(gray):
     """Flatten slow paper shading for recognition only; preserve image geometry."""
     background = gray.filter(ImageFilter.GaussianBlur(max(8, min(gray.size) / 60)))
     leveled = ImageChops.subtract(gray, background, scale=1, offset=255)
@@ -146,7 +168,7 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
                 image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
                 if clean_background:
-                    image = clean_ocr_image(image)
+                    image = clean_ocr_image(image, stats, p)
                 image.save(images / f"{p}.png", compress_level=1)
             failed = False
             try:
@@ -217,7 +239,7 @@ def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=T
     if pending:
         try:
             windows = _windows_ocr(doc, pending, language, minimum_characters=minimum_characters,
-                                   clean_background=clean_background)
+                                   clean_background=clean_background, stats=stats)
         except (OSError, ValueError):
             if engine == "auto" and preferred == "windows" and supported:
                 recognized = _paddle_pages(doc, pending, minimum_characters, clean_background, stats)
@@ -231,7 +253,7 @@ def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=T
     return recognized
 
 
-def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_background=True):
+def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_background=True, stats=None):
     if not pages:
         return {}
     system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
@@ -263,7 +285,7 @@ def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_backgroun
                 pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
                 if clean_background:
                     image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
-                    clean_ocr_image(image).save(images / f"{p}.png")
+                    clean_ocr_image(image, stats, p).save(images / f"{p}.png")
                 else:
                     pix.save(images / f"{p}.png")
             try:

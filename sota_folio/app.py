@@ -361,7 +361,12 @@ def main():
                 f"\n{skipped} redundant page scans skipped · "
                 f"{image_only} image-only pages retained"
             )
+        if cleanup := report.get("pdf_cleanup"):
+            if cleanup["removed_pages"]:
+                summary += f"\nVerified watermark removal on {len(cleanup['removed_pages'])} PDF pages"
         if details := report.get("ocr_details"):
+            if details.get("paper_whitened_pages"):
+                summary += f"\nPaper whitened for OCR on {len(details['paper_whitened_pages'])} pages"
             summary += (f"\nPaddleOCR · {len(details.get('paddle_pages', []))} pages"
                         f" · Medium retried {details.get('retried', 0)} regions"
                         f" · Windows · {len(details.get('windows_pages', []))} pages")
@@ -682,7 +687,7 @@ def main():
         ttk.Label(form, text="Start OCR at physical PDF page (blank = first selected page)").grid(row=0, column=0, sticky="w")
         ttk.Entry(form, textvariable=pdf_ocr_start, width=8).grid(row=1, column=0, sticky="w", pady=6)
         ttk.Label(form, text="Earlier pages are kept as images, except confidently blank scans.").grid(row=2, column=0, sticky="w")
-        ttk.Checkbutton(form, text="Clean uneven paper background for recognition", variable=pdf_clean_background).grid(row=3, column=0, sticky="w", pady=(12, 0))
+        ttk.Checkbutton(form, text="Whiten uneven paper for OCR only (preserves original illustrations)", variable=pdf_clean_background).grid(row=3, column=0, sticky="w", pady=(12, 0))
         ttk.Checkbutton(form, text="Re-recognize scanned pages with an existing OCR layer", variable=pdf_force_ocr).grid(row=4, column=0, sticky="w", pady=4)
         ttk.Checkbutton(form, text="Skip confidently blank scanned pages", variable=pdf_skip_blank).grid(row=5, column=0, sticky="w", pady=4)
         ttk.Label(form, text="Usable existing text is normally preserved. Retained images are unchanged.").grid(row=6, column=0, sticky="w", pady=8)
@@ -695,7 +700,9 @@ def main():
         ):
             ttk.Radiobutton(engines, text=label, variable=pdf_engine, value=value).pack(anchor="w", pady=2)
         ttk.Label(form, text="Auto chooses separately for each PDF. PaddleOCR retries uncertain lines\nwith Medium and uses Windows OCR if needed.").grid(row=8, column=0, sticky="w", pady=6)
-        ttk.Button(form, text="Done", command=window.destroy).grid(row=9, column=0, sticky="e")
+        ttk.Checkbutton(form, text="Remove high-confidence ads and watermarks (also applies before OCR)", variable=remove_watermark).grid(row=9, column=0, sticky="w")
+        ttk.Button(form, text="Preview and save a cleaned PDF…", command=preview_pdf_cleanup).grid(row=10, column=0, sticky="w", pady=6)
+        ttk.Button(form, text="Done", command=window.destroy).grid(row=10, column=0, sticky="e")
         window.grab_set()
         root.wait_window(window)
 
@@ -852,7 +859,7 @@ def main():
         def convert_one(src):
             # Reserve a slot even if this input later fails conversion.
             planned = next(device_names) if batch and device is not None else None
-            from sota_folio.pdf.converter import convert, detect_book_language, local_path
+            from sota_folio.pdf.converter import local_path
 
             dest = local_path(chosen)
             if batch:
@@ -863,15 +870,17 @@ def main():
             if equation_review:
                 config["equation_review"] = equation_review
             if source.suffix.lower() == ".pdf":
-                book_tag = tag or detect_book_language(source, ocr_options["ocr_engine"])
-                config.update(ocr_language=book_tag, keep_full_page_scans=keep_scans)
+                if tag:
+                    config["ocr_language"] = tag
+                config.update(keep_full_page_scans=keep_scans)
                 config.update(range_config)
                 config.update(ocr_options)
-                if book_tag == "und":
+                if tag == "und":
                     config.update(ocr="off", keep_full_page_scans=True)
             from sota_folio.convert.pipeline import convert_book
             report = convert_book(source, dest, config, force=replace)
             if source.suffix.lower() == ".pdf":
+                book_tag = report["ocr_language"]
                 report["book_language"] = (
                     "Not specified (OCR off)" if book_tag == "und"
                     else next(name for name, code in LANGUAGES.items() if code == book_tag)
@@ -1102,6 +1111,21 @@ def main():
             return clean_epub_watermarks(src, dest, marker, text_compression=text_compression)
         start_job(tuple(Path(name) for name in selected), clean_one, "Cleaning", "Removing EPUB watermark divs.")
 
+    def preview_pdf_cleanup():
+        if busy:
+            return
+        import subprocess
+        import sys
+        # A separate process keeps Tk and PyMuPDF isolated from batch conversions.
+        selected = [str(p) for p in sources if p.suffix.lower() == ".pdf"]
+        try:
+            subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-m",
+                              "sota_folio.pdf.cleaner.gui", *selected],
+                             cwd=Path(__file__).resolve().parents[1],
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as exc:
+            messagebox.showerror("PDF cleaner", str(exc), parent=root)
+
     def start_pdf_watermark_cleanup():
         if busy:
             return
@@ -1234,7 +1258,8 @@ def main():
             "Check Copy to Kindle after conversion to keep a local book and send it over USB. KFX and AZW3 go to documents. EPUB goes to EPUB Books for KOReader. When backup-and-replace is checked, differing Kindle files are backed up on this computer and replaced under the same name; otherwise they are skipped. Matching files are reused. Transfer failure retains the local output and original backup. Open Kindle and filenames to change the backup location.\n\n"
             "EPUB and MOBI conversions remove matching standalone watermark divs by default. "
             "Tools also offers EPUB cleanup with custom watermark text.\n\n"
-            "Tools → Find and remove PDF text watermarks lists repeated overlay text. "
+            "Tools → Watermark tools → PDF watermark and background cleaner previews repeated text, images and paper whitening. Save a separate PDF and convert it to use your manual choices. "
+            "Find and remove PDF text watermarks lists repeated overlay text. "
             "Choose the exact text, then save separate cleaned PDFs. Scanned-image marks "
             "require image editing.\n\n"
             "New filenames use Roman-letter pinyin by default, with a 240-character limit "
@@ -1332,6 +1357,7 @@ def main():
     watermarks = tk.Menu(tools_menu, tearoff=False)
     watermarks.add_command(label="Clean EPUB watermark…", command=start_watermark_cleanup)
     watermarks.add_command(label="Clean EPUB watermark and export AZW3…", command=lambda: start_watermark_cleanup(export_azw3=True))
+    watermarks.add_command(label="PDF watermark and background cleaner…", command=preview_pdf_cleanup)
     watermarks.add_command(label="Find and remove PDF text watermarks…", command=start_pdf_watermark_cleanup)
     tools_menu.add_cascade(label="Watermark tools", menu=watermarks)
     menu_bar.add_cascade(label="Tools", menu=tools_menu)

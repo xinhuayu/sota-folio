@@ -153,7 +153,7 @@ def load_config(path, pages):
             raise ValueError(f"Invalid figure region: {region}")
     if cfg.get("images", "retain") not in ("retain", "omit"):
         raise ValueError("images must be retain or omit")
-    for key in ("clean_ocr_background", "skip_blank_pages"):
+    for key in ("clean_ocr_background", "skip_blank_pages", "remove_watermark"):
         if type(cfg.get(key, True)) is not bool:
             raise ValueError(key + " must be true or false")
     if type(cfg.get("keep_full_page_scans", False)) is not bool:
@@ -674,7 +674,7 @@ def artwork_caption(lines, rect):
     return []
 
 
-def detect_book_language(source, engine="auto"):
+def detect_book_language(source, engine="auto", clean_background=True):
     """Choose the predominant book language from sampled text and local OCR."""
     with fitz.open(source) as doc:
         if doc.needs_pass:
@@ -696,7 +696,7 @@ def detect_book_language(source, engine="auto"):
             # to another installed recognizer on an English-only PC.
             for language in ("zh-Hans-CN", "zh-TW", "en-US"):
                 try:
-                    recognized = local_ocr(doc, scanned, language, engine=engine)
+                    recognized = local_ocr(doc, scanned, language, engine=engine, clean_background=clean_background)
                 except OcrLanguageUnavailable:
                     continue
                 if recognized:
@@ -1775,9 +1775,21 @@ def validate_pdf_page_range(page_count, start_page=None, end_page=None):
 
 
 def write_pdf_epub(src, output, cfg):
+    from .preprocess import prepared_pdf
+    with prepared_pdf(src, cfg) as (working, info):
+        report = _write_pdf_epub(src, working, output, cfg)
+    report["pdf_cleanup"] = info
+    if info["status"] == "original":
+        report["warnings"].append("PDF cleanup skipped. Used the original. " + info["reason"])
+    elif info["retained_pages"]:
+        report["warnings"].append(f"Kept original pages after PDF cleanup checks: {info['retained_pages']}")
+    return report
+
+
+def _write_pdf_epub(src, working, output, cfg):
     cfg = dict(cfg)
     if "ocr_language" not in cfg:
-        cfg["ocr_language"] = detect_book_language(src, cfg.get("ocr_engine", "auto"))
+        cfg["ocr_language"] = detect_book_language(working, cfg.get("ocr_engine", "auto"), cfg.get("clean_ocr_background", True))
     ocr_language = cfg["ocr_language"]
     english = ocr_language.lower().split("-")[0] != "zh"
     traditional = ocr_language.lower() == "zh-tw"
@@ -1834,7 +1846,7 @@ def write_pdf_epub(src, output, cfg):
         )
         previous = None
 
-    with fitz.open(src) as doc:
+    with fitz.open(working) as doc:
         if doc.needs_pass:
             raise ValueError("Password-protected PDF: provide a locally unlocked copy")
         start_page, end_page = validate_pdf_page_range(
@@ -2616,6 +2628,7 @@ def write_pdf_epub(src, output, cfg):
         warnings.append("Cleaned PDF author metadata. Verify the author before sharing.")
     return {
         "source": str(src),
+        "ocr_language": ocr_language,
         "start_page": start_page,
         "end_page": end_page,
         "sections": len(sections),

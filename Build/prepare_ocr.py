@@ -68,7 +68,29 @@ def prepare(target):
         stage.rename(target)
 
 
+def prepare_cleanup(target):
+    """Pinned pikepdf and lxml wheels. NumPy and packaging come from the OCR pack."""
+    wheels = json.loads(Path(__file__).with_name("cleanup-wheels.json").read_text("utf8"))
+    if target.exists():
+        if not all((target / name / "__init__.py").exists() for name in ("pikepdf", "lxml")) or not (target / "wheels.json").is_file() or json.loads((target / "wheels.json").read_text("utf8")) != wheels:
+            raise ValueError("Incomplete or outdated PDF cleanup runtime. Move runtime/cleanup aside before rebuilding.")
+        return
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        stage = Path(temp) / "cleanup"
+        for url, checksum in wheels.items():
+            wheel = Path(temp) / url.rsplit("/", 1)[1]
+            fetch(url, wheel, checksum)
+            with ZipFile(wheel) as archive:
+                for entry in archive.infolist():
+                    if not entry.is_dir() and "tests" not in Path(entry.filename).parts:
+                        archive.extract(entry, stage)
+        (stage / "wheels.json").write_text(json.dumps(wheels, indent=2), "utf8")
+        stage.rename(target)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, default=PACK)
-    prepare(parser.parse_args().target)
+    target = parser.parse_args().target
+    prepare(target)
+    prepare_cleanup(target.parent / "cleanup")

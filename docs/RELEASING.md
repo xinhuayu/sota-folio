@@ -16,6 +16,12 @@ Run the packaged OCR test from the extracted Sota Folio directory.
 
 Check a scanned page with the network disconnected. Confirm the report lists PaddleOCR pages and verify Windows fallback separately with its language pack installed.
 
+## Verify PDF cleanup
+
+Run `runtime\python.exe -B -X utf8 -m Build.test_pdf_cleanup` from the extracted app. Confirm that the portable ZIP contains `runtime/cleanup` and that each file in that directory has a matching SHA-256 entry in the source manifest. The first build from a release without these libraries downloads the pinned wheels in `Build/cleanup-wheels.json`.
+
+Check the preview on both a scanned PDF and a PDF with selectable text. Compare the original and the saved copy, including captions and faint lines. Verify that the original is unchanged and the copy keeps the page count, bookmarks and internal links.
+
 ## Release assets
 
 Attach these files to the same tagged GitHub Release.

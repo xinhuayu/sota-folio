@@ -124,7 +124,7 @@ def make_source(stage, portable, checkout, seed, extras):
     with ZipFile(portable) as package:
         for name, info in archive_members(package, 'Sota Folio').items():
             if name.startswith('runtime/'):
-                if name.startswith('runtime/ocr/') or name in {'runtime/python.exe', 'runtime/boko/boko.exe', 'runtime/kindle_usb.exe'}:
+                if name.startswith(('runtime/ocr/', 'runtime/cleanup/')) or name in {'runtime/python.exe', 'runtime/boko/boko.exe', 'runtime/kindle_usb.exe'}:
                     runtime_hashes[name] = sha256(package.read(info)).hexdigest()
             else:
                 if name not in checkout and name not in extras:
@@ -147,7 +147,7 @@ def make_source(stage, portable, checkout, seed, extras):
         f'This bundle accompanies **{portable.name}**.\n\n'
         f'**Portable ZIP SHA-256** `{checksum}`\n\n'
         '[Read the product guide](README.md) or [build on Windows](docs/DEVELOPMENT.md). '
-        'The portable ZIP contains the offline OCR pack. See `Build/prepare_ocr.py` and `Build/ocr-wheels.json` for its verified inputs. '
+        'The portable ZIP contains the offline OCR pack. See `Build/prepare_ocr.py` and the wheel lists `Build/ocr-wheels.json` and `Build/cleanup-wheels.json` for its verified inputs. '
         'To rebuild the PDF engine, run `Source/release-build/Prepare-MuPDF.py` to unpack '
         'MuPDF and restore its build templates. Set `PYMUPDF_SETUP_MUPDF_BUILD` to the '
         'unpacked MuPDF directory when building the bundled PyMuPDF version. '

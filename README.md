@@ -2,11 +2,13 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.0.2
+# Sōta Folio 1.1.0
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
 Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into reflowable EPUB and Kindle ebooks. It combines local OCR, layout reconstruction, customizable EPUB formatting, and a modified Rust Boko writer. It checks the source before conversion and reads back the output to verify its structure.
+
+**New in 1.1** — [PDF cleanup](#pdf-watermark-and-background-cleanup) runs before OCR. You can also switch between the original and cleaned previews, choose which marks to remove, and save a separate cleaned PDF.
 
 ## Quick start
 
@@ -19,6 +21,20 @@ The large drop area at the bottom doubles as a file picker. Once you select book
 **Cancel conversion** stops the current conversion and skips the remaining queue. Completed books stay saved. If a Kindle transfer has already started, it finishes safely. To finish only the current book in a batch, choose **Stop after current book**.
 
 The ZIP includes Python, the conversion tools and the OCR models. Conversion runs locally without an API key. Extract the entire folder so the app can find the models.
+
+## PDF watermark and background cleanup
+
+Sōta Folio checks for repeated overlays before language detection and OCR. It automatically removes clearly identified marks, including tagged watermarks and repeated pale diagonal draft stamps. Untagged images, ordinary headers and uncertain matches stay available for manual review. Conversion works on a temporary copy. The original PDF stays unchanged.
+
+Open **Tools → Watermark tools → PDF watermark and background cleaner** to review a batch. The cleaner loads PDFs from the conversion queue. You can also add files or drag a folder into the cleaner.
+
+1. Select a candidate to see its location in red. Check or clear the items to remove. Turn off matching across files to change only one document.
+2. Switch between **original** and **result**. For grey or yellow scans, start with **light** whitening. Inspect faint lines, photos, stamps and handwriting before increasing the strength.
+3. Save a separate PDF beside the source or in another folder. To use those manual choices, load the saved PDF for conversion and disable automatic watermark removal if you want to keep any suggested marks.
+
+Under **PDF pages and OCR → Advanced OCR and blank-page settings**, you can turn off automatic removal or paper whitening independently. In ordinary conversions whitening affects only the image sent to OCR. Illustrations retain the original paper shading. Saving a whitened PDF changes the scan itself.
+
+The cleaner compares text, page geometry, bookmarks, link destinations and rendered pages. When an automatic edit fails these checks, conversion retries with the affected pages unchanged. If verification still fails, it uses the original PDF and adds a warning. Manual cleanup discards a failed output. The checks cannot tell whether a selected logo was meaningful. A watermark printed into the scanned pixels cannot be reliably separated from the page.
 
 ## Automatic OCR
 

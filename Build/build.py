@@ -17,14 +17,19 @@ APP_FILES = (
     "Build/build.py", "Build/KindleUsb.cs", "Build/prepare_ocr.py", "Build/ocr-wheels.json", "Build/cleanup-wheels.json",
     "Build/Prepare-Windows.ps1", "Build/Build-Windows.ps1", "Build/make_release.py",
     "requirements.txt", "docs/DEVELOPMENT.md", "docs/AI_REVIEW.md", "docs/RELEASING.md",
-    "docs/images/sota-folio-in-use.png",
+    "docs/images/sota-folio-window.png",
+    "docs/images/sota-folio-clean.png",
+    "docs/images/sota-folio-shrink.png",
+    "docs/images/sota-folio-read.png",
+    "docs/images/sota-folio-options.png",
+    "docs/images/sota-folio-result.png",
     ".gitattributes", ".gitignore", ".github/workflows/windows.yml",
 )
 APP_TREES = ("sota_folio", "Licenses", "Source/boko", "Source/fonts")
 TESTS = (
-    "test_pdf_cleanup", "test_cancellation", "test_paddle_ocr", "test_publisher_layout",
+    "test_window", "test_redesign", "test_workflow", "test_text_accuracy", "test_pdf_cleanup", "test_cancellation", "test_paddle_ocr", "test_publisher_layout",
     "test_azw3_structure", "test_compact_azw3", "test_text_boundaries", "test_pdf_page_ranges",
-    "test_kindle_transfer", "test_image_quality", "test_review_fixes", "test_scan_headings",
+    "test_kindle_transfer", "test_image_quality", "test_review_fixes", "test_scan_headings", "test_book_recovery",
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",
     "test_document_pipeline", "test_epub_jpeg", "test_kfx_linked_images",
     "test_kindle_navigation", "test_ai_integrity", "test_ai_recovery", "test_runtime_security",
@@ -42,7 +47,8 @@ RUNTIME_FILES = (
 RUNTIME_TREES = ("Lib", "DLLs", "packages", "tcl", "turbojpeg", "ocr", "cleanup")
 EXCLUDED_PARTS = {"__pycache__", "target", ".git", "work", "dist", "source-pages", "vendor"}
 PRIVATE_SUFFIXES = {".pyc", ".pyo", ".pdf", ".epub", ".azw", ".azw3", ".kfx", ".mobi", ".prc",
-                    ".docx", ".pem", ".key", ".pfx", ".p12", ".log", ".pdb"}
+                    ".docx", ".pem", ".key", ".pfx", ".p12", ".log", ".pdb",
+                    ".odt", ".cbz", ".cbr", ".fb2", ".db", ".sqlite", ".sqlite3"}
 
 
 def test_suite(python):
@@ -61,8 +67,9 @@ def tree_files(folder):
                 and not (folder.name == "packages" and relative.parts[0] == "bin")
                 and not (folder.name == "ocr" and ("tests" in relative.parts or path.suffix.lower() == ".exe"))
                 and path.suffix.lower() not in PRIVATE_SUFFIXES
-                and not path.name.startswith((".env", "Conversion report"))
-                and path.name not in {"Review.json", "Review.html", "openai-key.bin"}):
+                and not path.name.lower().startswith((".env", "conversion report", "claude_"))
+                and path.name.lower() not in {"review.json", "review.html", "openai-key.bin", "settings.local.json"}
+                and not any(part.lower().endswith(".sdr") for part in relative.parts)):
             yield path
 
 
@@ -71,6 +78,13 @@ def source_files():
     paths.extend(ROOT / "Build" / f"{test}.py" for test in TESTS)
     for directory in APP_TREES:
         paths.extend(tree_files(ROOT / directory))
+    if (ROOT / ".git").exists():
+        tracked = set(subprocess.check_output(
+            ["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8").split("\0"))
+        if any(p.relative_to(ROOT).as_posix() not in tracked for p in paths):
+            raise ValueError("Untracked application files found. Review the Git file list before packaging.")
+    if any(p.is_symlink() or not p.resolve().is_relative_to(ROOT.resolve()) for p in paths):
+        raise ValueError("Application files must be inside the project and cannot be symbolic links.")
     return paths
 
 

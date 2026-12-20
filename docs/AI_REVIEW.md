@@ -4,7 +4,7 @@ AI integrity review helps find OCR errors, hard-to-read passages, broken sentenc
 
 ## Set up a review
 
-1. Open **Tools → AI integrity review**. Choose the converted EPUB and the exact original PDF if available.
+1. Save an EPUB first. Select its source PDF on **Convert** and choose **AI check (optional)**, or open [Read](images/sota-folio-read.png) and choose **Set up AI check**. Choose the converted EPUB and the exact original PDF if available.
 2. Use **Inspect locally** to estimate the number of text chunks. Set a request cap that leaves room to check doubtful passages against the PDF.
 3. Enter your OpenAI API key in the masked field. Choose a model available to that key that supports image inputs and structured responses for source checks.
 4. Review the transmission permission before starting. The app asks again for a new review, a continuation, or an explicit recheck.

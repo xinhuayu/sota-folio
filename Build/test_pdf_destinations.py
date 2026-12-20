@@ -14,15 +14,15 @@ from sota_folio.pdf.vector import stacked_fractions
 
 
 def main():
-    assert pdf_author("example.org 李明") == "李明"
+    assert pdf_author("example.org 作者甲") == "作者甲"
     assert pdf_author("A. Person") == "A. Person"
     assert _span_text([dict(text="\ue796",font="ABCDEF+SimSun")])[0] == "⋮"
     assert _span_text([dict(text="\ue796",font="Other")])[0] == "\ue796"
     assert repair_legacy_readings("山（sh\ue563n）") == "山（shān）"
     assert repair_legacy_readings("x\ue563n") == "x\ue563n"
-    title = "李明：文集（全三册）（知名作家多年心血首度集结！）"
-    assert collection_title(title,"李明") == "文集（全三册）"
-    assert collection_title(title,"王明") == title
+    title = "作者甲：文集（全三册）（重磅示例宣传文字仅供测试！）"
+    assert collection_title(title,"作者甲") == "文集（全三册）"
+    assert collection_title(title,"作者乙") == title
     art = Image.new("RGB", (400,600), "white")
     art.paste("blue",(50,0,350,600))
     assert trim_cover_padding(art).size == (304,600)
@@ -78,6 +78,19 @@ def main():
         assert report["headings"][0]["title"] == "前言内容"
         with ZipFile(output) as z:
             assert Image.open(io.BytesIO(z.read("OEBPS/cover.png"))).size == (304,600)
+        # A small corner graphic makes this a composite cover. Preserve the
+        # rendered image without generating another page of OCR fragments.
+        doc[0].insert_image(fitz.Rect(500, 790, 550, 810), stream=data.getvalue())
+        overlay = Path(folder)/"overlay.pdf"
+        doc.save(overlay)
+        composite = Path(folder)/"overlay.epub"
+        result = convert(overlay, composite, dict(ocr_language="zh-Hans-CN"))
+        assert result["dedicated_pdf_cover"]
+        with ZipFile(composite) as z:
+            cover = Image.open(io.BytesIO(z.read("OEBPS/cover.png")))
+            assert cover.width > 0 and cover.height > 0
+            assert not any(b'data-source-pages="1"' in z.read(n)
+                           for n in z.namelist() if n.startswith("OEBPS/s") and n.endswith(".xhtml"))
     with fitz.open() as doc:
         p=doc.new_page()
         p.insert_text((100,98),"1",fontsize=9)

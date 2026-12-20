@@ -1,6 +1,7 @@
 """Prepare and verify Kindle reading positions and contents links."""
 
 from collections import Counter, defaultdict
+from sota_folio.cancellation import checkpoint
 from pathlib import PurePosixPath
 import re
 import unicodedata
@@ -33,6 +34,16 @@ def kind(node):
 
 def fold(text):
     return "".join(char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum())
+
+
+def reading_text(text):
+    """Preserve punctuation, operators and digits while ignoring presentation differences."""
+    return "".join(unicodedata.normalize("NFKC", text).translate(INVISIBLE).replace("\u00ad", "").split())
+
+
+def table_shape(nodes):
+    return tuple(sum(kind(cell) in {"td", "th"} for cell in row)
+                 for row in nodes if kind(row) == "tr")
 
 
 def label(node):
@@ -364,6 +375,7 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
         "contents_links_retargeted": repairs,
         "opening_label": (chosen[2] or "Start reading") if chosen else None,
         "opening_changed": opening_changed,
+        "text_check": "full normalized sections",
         "source_mathml_equations": math_layout.total(),
         "source_mathml_inline": math_layout["inline"],
         "source_mathml_display": math_layout["block"],
@@ -376,7 +388,10 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
         images = illustration_count(nodes)
         links = sum(kind(n) == "a" and bool(n.get("href")) and resource(path, n.get("href"))[0] is not None
                     for n in nodes)
-        samples.append((path, fold(states[path][0]), images, links))
+        samples.append((path, reading_text(states[path][0]), images, links, table_shape(nodes),
+                        [reading_text("".join(visible_text(n))) for n in nodes if kind(n) == "p"]))
+    report["checked_sections"] = len(samples)
+    report["source_paragraphs"] = sum(len(s[-1]) for s in samples)
     return report, samples
 
 
@@ -467,33 +482,50 @@ def verify_navigation(roundtrip, details, source_samples, *, expected_outline=No
                                 artwork.load()
                         except (KeyError, OSError, ValueError, Image.DecompressionBombError):
                             problems.append(f"Unreadable KFX illustration in {path}: {image}")
-            sections.append((fold(documents[path][0]), images, links))
+            section = (reading_text(documents[path][0]), images, links,
+                       table_shape(visible_nodes(tree.find("{*}body"))))
+            if any(section):
+                sections.append(section)
         if broken:
             problems.append("Unresolved body links: " + ", ".join(broken[:4]))
         unverified = []
         cursor = 0
+        # Boko can prepend a generated, image-only cover outside the source spine.
+        if len(sections) > len(source_samples) and sections[0][:3] == ("", 1, 0):
+            cursor = 1
         for path, source, *counts in source_samples:
-            expected_images, expected_links = counts or (0, 0)
-            if not source and not expected_images and not expected_links:
+            checkpoint()
+            expected_images, expected_links = counts[:2] or (0, 0)
+            tables, paragraphs = counts[2:] or ((), [])
+            if not source and not expected_images and not expected_links and not tables:
                 continue
-            probes = [source[offset:offset + 32] for offset in (0, len(source) // 2, len(source) - 32)]
-            def matches(section):
-                text, images, links = section
-                if not source:
-                    return images >= expected_images and links >= expected_links
-                if len(source) < 120:
-                    return source in text
-                return sum(probe in text for probe in probes) >= 2
-            index = next((i for i in range(cursor, len(sections)) if matches(sections[i])), None)
-            if index is None:
+            # Compare in reading order. Never skip a changed chapter to match a later one.
+            if cursor >= len(sections):
                 unverified.append(PurePosixPath(path).name)
                 continue
-            cursor = index + 1
-            _, images, links = sections[index]
+            text, images, links, actual_tables = sections[cursor]
+            cursor += 1
+            if source != text:
+                # Locate the first affected paragraph without persisting book text.
+                pos = 0
+                location = ""
+                for number, paragraph in enumerate(paragraphs, 1):
+                    found = text.find(paragraph, pos)
+                    if found < 0:
+                        location = f" First unmatched paragraph: {number}."
+                        break
+                    pos = found + len(paragraph)
+                unverified.append(PurePosixPath(path).name)
+                problems.append(f"Text differs in {path}: expected {len(source)} normalized characters, "
+                                f"read back {len(text)}.{location}")
+            if tables != actual_tables:
+                problems.append(f"Table rows or cell counts changed in {path}.")
             if images < expected_images:
                 problems.append(f"Illustrations in {path}: kept {images} of {expected_images}.")
             if links < expected_links:
                 problems.append(f"Internal links in {path}: kept {links} of {expected_links}.")
+        if any(section[0] for section in sections[cursor:]):
+            problems.append("Extra text sections appeared during KFX conversion.")
         if unverified:
             problems.append("Some source sections could not be matched after KFX conversion: " + ", ".join(unverified[:4]))
     return problems

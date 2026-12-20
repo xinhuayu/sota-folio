@@ -2,68 +2,107 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.1.0
+# Sōta Folio 1.3.0
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
 Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into reflowable EPUB and Kindle ebooks. It combines local OCR, layout reconstruction, customizable EPUB formatting, and a modified Rust Boko writer. It checks the source before conversion and reads back the output to verify its structure.
 
-**New in 1.1** — [PDF cleanup](#pdf-watermark-and-background-cleanup) runs before OCR. You can also switch between the original and cleaned previews, choose which marks to remove, and save a separate cleaned PDF.
+[Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
+
+## What's new in 1.3
+
+- **A redesigned workspace** groups conversion, cleanup, compression and reading into four tabs. Set options per book, stop after the current book or cancel a batch.
+- **Better scanned books** use repeated text to check uncertain Chinese OCR, recover missing contents links from printed headings and avoid duplicated headings. Black-and-white drawings can keep their original pixels in compact PNGs.
+- **More readable tables and figures** separate neighboring illustrations and keep captions and labels with the image. If the crop would split a chart, the converter can keep the page intact.
+- **Safer Kindle transfers** check the converted file before copying. If a scripted OCR correction cannot be matched, the result needs review before transfer.
 
 ## Quick start
 
-1. Download [the portable Windows ZIP](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip). Use 64-bit Windows 10 or 11.
-2. Right-click the ZIP and choose **Extract All**. Open the extracted **Sota Folio** folder and double-click **Open Sota Folio.cmd**.
-3. Drop files from Windows Explorer onto the main window or click **Choose files**, choose your output format, and click **Convert and save**. KFX is selected by default for Kindle. Choose EPUB for an editable ebook or optional AI review.
+1. On 64-bit Windows 10 or 11, right-click the portable ZIP and choose **Extract All**. Open the **Sota Folio** folder and double-click **Open Sota Folio.cmd**. Keep the folder together. It contains Python, the conversion tools and the OCR models.
+2. On **Convert**, drop files from Windows Explorer or click **Add books**. Select a book to set its page range, language and picture quality. For PDFs, page 1 means the first page in the file. Leave both page fields blank for the full book.
+3. Choose the output beside **Make**. Use **Kindle (KFX)** for the built-in Kindle reader or **EPUB** to edit the text or run an optional AI check. Choose a save folder and click **Convert**. By default the app saves new files beside the originals and numbers any conflicting names.
+4. Select the saved book. **Preview** opens the browser reader, **Show file** locates the output and **Details** shows what the converter checked. If you see **Please check**, use **Show page** or **Show pages** where available to compare the result with the original PDF.
 
-The large drop area at the bottom doubles as a file picker. Once you select books, it shows the queue and conversion progress. Drop more files onto the queue to add them to a waiting batch. Duplicate paths are ignored. **Clear** empties the selection. A drop after a completed job starts a new selection. Drop existing KFX books separately to choose a compression mode and output folder.
+Conversion works offline without an API key. During a batch, **Stop after this book** finishes the current book. **Cancel** stops the current conversion and skips the rest of the queue. Completed files stay saved. A Kindle transfer already in progress finishes safely.
 
-**Cancel conversion** stops the current conversion and skips the remaining queue. Completed books stay saved. If a Kindle transfer has already started, it finishes safely. To finish only the current book in a batch, choose **Stop after current book**.
+## Sōta Folio in use
 
-The ZIP includes Python, the conversion tools and the OCR models. Conversion runs locally without an API key. Extract the entire folder so the app can find the models.
+Select any screenshot to see the full-size window.
+
+| Convert · Set options for each book | Clean · Repair EPUBs and inspect PDFs |
+| --- | --- |
+| [![Scanned PDF selected with page, language and picture options](docs/images/sota-folio-window.png)](docs/images/sota-folio-window.png) | [![Visual PDF cleaner, exact line removal and EPUB repair](docs/images/sota-folio-clean.png)](docs/images/sota-folio-clean.png) |
+| **Shrink · Save smaller Kindle copies** | **Read · Preview books and set up optional AI checks** |
+| [![Picture choices for existing KFX and AZW3 books](docs/images/sota-folio-shrink.png)](docs/images/sota-folio-shrink.png) | [![Offline reader and recent conversions](docs/images/sota-folio-read.png)](docs/images/sota-folio-read.png) |
+
+The app remembers the format, save folder and naming preferences. **More options → Use these choices for all books** applies shared settings to the queue and remembers them. Page ranges, language, custom filenames and extra watermark lines stay specific to each book. Switch formats to see the result for that format.
+
+## Conversion and verification
+
+1. Choose the output format and PDF page range. Sōta Folio checks the input, cleans eligible overlays on a temporary copy and extracts text or runs local OCR.
+2. The converter builds a reflowable EPUB and checks its reading order, letters and digits, illustration counts, tables and equations against the imported sections. It also checks text coverage on PDF pages with enough extracted prose. A scan with no independent text still needs a visual check. These comparisons cannot establish that OCR read the original correctly.
+3. For optional proofreading, save an EPUB first. Select the PDF that produced the EPUB and click **AI check (optional)**, or open **Read → Set up AI check**. Check the selected PDF and EPUB before authorizing any requests. Save approved changes separately, then convert that EPUB to KFX.
+4. Direct KFX conversion runs locally without AI. Sōta Folio reads back the KFX and compares each section in order, ignoring whitespace and normalizing Unicode. A failed comparison leaves the local output available for inspection and pauses automatic transfer for that book.
+5. Select a verified local result and choose **Copy to Kindle** or **Retry Kindle copy** to transfer it without reconverting. The app checks that the file still matches the saved result. With **Copy to Kindle** enabled, the final report records the transfer result, the backup file name and the KFX thumbnail outcome. **Needs review** means you should check the local book. **Copy failed** or **Copy skipped** means the local book was saved. **Check cover** means the file was verified but the Library thumbnail needs attention.
+
+A **Verified** result passed the automated checks. Inspect a few pages, especially if the source is a scan. [View the result panel](docs/images/sota-folio-result.png)
 
 ## PDF watermark and background cleanup
 
-Sōta Folio checks for repeated overlays before language detection and OCR. It automatically removes clearly identified marks, including tagged watermarks and repeated pale diagonal draft stamps. Untagged images, ordinary headers and uncertain matches stay available for manual review. Conversion works on a temporary copy. The original PDF stays unchanged.
+When you add a PDF, Sōta Folio looks at the first eight pages for a likely watermark. If it finds one, the panel beside the book list shows it on the page, and close up as it is now and after removal. Use the arrows to look at other pages. Tick what to remove. Clear marks are already ticked. Conversion then removes the ticked marks from its temporary copy in one step, so no extra file is needed. When other books in the list carry the same mark, one button ticks it there too.
 
-Open **Tools → Watermark tools → PDF watermark and background cleaner** to review a batch. The cleaner loads PDFs from the conversion queue. You can also add files or drag a folder into the cleaner.
+To keep a cleaned PDF as well, tick **Also save the cleaned PDF as a new file**. It is saved beside the converted book, with `_no-watermark` in its name, and is cleaned on every page even when you convert only a range. The original is never changed.
 
-1. Select a candidate to see its location in red. Check or clear the items to remove. Turn off matching across files to change only one document.
+This quick look can miss marks that start later or are printed into a scan. Use the PDF cleaner below for those, and to whiten the paper of a saved PDF.
+
+Sōta Folio checks for repeated overlays before language detection and OCR. It leaves mixed-appearance matches and ordinary download citations for review. It automatically removes clearly identified marks, including tagged watermarks and repeated pale diagonal draft stamps. Untagged images, ordinary headers and uncertain matches stay available for manual review. Conversion works on a temporary copy. The original PDF stays unchanged.
+
+By default, **Remove ads, download stamps and watermarks** removes download notices from known sites and their attached dates. In a PDF it also removes a notice from any other site when the same notice repeats in the margins of at least three pages. Different links on the same website count as separate notices. Other notices, dates and citations are kept. **Details** lists the removed text with its pages. For an extra line, select the PDF and use **More options → Find repeated text**. Check the wording before applying it across the book. A mark embedded in an image can remain visible.
+
+PDF conversion removes repeated running headers and page numbers and joins broken lines across pages. **Please check** groups the affected pages so you can compare them with the PDF. The converter uses letter size and position to join oversized initials to headings. Check unusual display lettering in the preview. Page footnotes are kept. To leave out clearly separated small print near the bottom of the page, tick **More options → Remove small-print page footnotes**. **Details** then lists the removed lines with their pages. A kept note can split a paragraph that continues on the next page. Notes attached to detected tables and figures stay with the artwork. Text in a retained page image stays visible as printed.
+
+Use **Clean → EPUB cleanup → Clean EPUBs…** to save separate copies with repaired navigation, reader formatting and paragraph cleanup. For just one repeated line, enter its text in the same panel and select **Remove line…**. To adjust the settings for individual books, choose **EPUB** on the **Convert** tab and open **More options**.
+
+Open **Clean → Open PDF cleaner** to review a batch. The cleaner loads PDFs from the book list. You can also add files or drag a folder into the cleaner.
+
+1. Select a candidate to see its location in red. Check or clear the items to remove. Each selection affects one PDF by default. Enable matching across files only when the same mark has the same purpose throughout the batch.
 2. Switch between **original** and **result**. For grey or yellow scans, start with **light** whitening. Inspect faint lines, photos, stamps and handwriting before increasing the strength.
-3. Save a separate PDF beside the source or in another folder. To use those manual choices, load the saved PDF for conversion and disable automatic watermark removal if you want to keep any suggested marks.
+3. Save a separate PDF beside the source or in another folder. When the cleaner was opened from Sōta Folio, it then offers to use the cleaned copy for conversion instead of the original. You can also choose **Use cleaned copy** or **Use original again** beside the book list. The book keeps its settings and name. Turn off automatic watermark removal for that book if you want to keep any suggested marks.
 
-Under **PDF pages and OCR → Advanced OCR and blank-page settings**, you can turn off automatic removal or paper whitening independently. In ordinary conversions whitening affects only the image sent to OCR. Illustrations retain the original paper shading. Saving a whitened PDF changes the scan itself.
+Select a PDF and open **More options**. There you can turn off automatic removal or paper whitening independently. In ordinary conversions whitening affects only the image sent to OCR. Illustrations retain the original paper shading. Saving a whitened PDF changes the scan itself.
 
 The cleaner compares text, page geometry, bookmarks, link destinations and rendered pages. When an automatic edit fails these checks, conversion retries with the affected pages unchanged. If verification still fails, it uses the original PDF and adds a warning. Manual cleanup discards a failed output. The checks cannot tell whether a selected logo was meaningful. A watermark printed into the scanned pixels cannot be reliably separated from the page.
 
 ## Automatic OCR
 
-**Automatic OCR** keeps usable PDF text. It samples each PDF separately, including in batches. In mostly text-based PDFs, Windows OCR handles pages that need recognition. For scanned PDFs, Sōta Folio starts with PaddleOCR v6 Small. Medium rereads uncertain regions. Sōta Folio keeps the original reading when the second pass offers too little improvement. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
+[View the expanded PDF options](docs/images/sota-folio-options.png)
+
+**Automatic OCR** keeps usable PDF text. It samples each PDF separately, using the selected pages for language detection. Only pages at or after the OCR start page within that selection can be sent to a recognizer. In mostly text-based PDFs, Windows OCR handles pages that need recognition. For scanned PDFs, Sōta Folio starts with PaddleOCR v6 Small. Medium rereads uncertain regions. For difficult Chinese lines, the converter can also compare alternate images of the line. It checks whether the readings agree and whether the same wording recurs elsewhere in the book. Check names, numbers and units against the scan before relying on them. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
 
 - **For a long scan**, try a short page range first. Include a page with small numbers or a complex table. Review the output before converting the entire book.
-- **To choose an engine**, open **Optional settings → PDF pages and OCR → Advanced OCR and blank-page settings → OCR engine**. Choose **Auto**, **Windows OCR only**, or **PaddleOCR v6 Small with Medium retries**. Windows OCR requires the corresponding Windows language pack. Selecting an engine leaves usable text intact.
-- **For a poor existing text layer**, select **Re-recognize scanned pages with an existing OCR layer**. Set the OCR start page to skip scanned front matter while keeping those pages as images.
+- **To choose an engine**, select the PDF and open **More options → Text recognition**. Choose **Choose for me**, **Windows OCR only**, or **PaddleOCR with retries**. Windows OCR requires the corresponding Windows language pack. Selecting an engine leaves usable text intact.
+- **For a poor existing text layer**, turn on **Recognize scanned pages again** under **More options**. Set **Start recognition at page** to skip scanned front matter while keeping those pages as images.
 - **To check results**, review the summary and conversion report. A retry counts a region that Medium examined. A change counts a different reading the converter accepted. Neither guarantees accuracy. Compare decimals, names and table labels with the scan.
 
+If a scan fails to render, Sōta Folio retries at a lower resolution. When a recognizer returns incomplete results, the app keeps the successful pages and can try the other engine in automatic mode. With images enabled, an unreadable page can be kept as a picture. Check the conversion report for affected PDF page numbers. A picture preserves the page but its text cannot reflow. If OCR finishes without recovering text from an image-only book, the app marks the saved copy **Needs review** and withholds automatic Kindle transfer. Check the recognition language and retry a few pages. Conversion still stops if it cannot produce a usable book or validate the output.
+
 OCR runs offline. Optional AI review is a separate step that requires a key and permission to send content.
-
-## Sōta Folio in use
-
-[Open the full-size screenshots](https://raw.githubusercontent.com/xinhuayu/sota-folio/5f27ea18100098530457676e3d4234988677901c/docs/images/sota-folio-in-use.png). The queue shows a scanned PDF and an EPUB converted together. The PDF settings show how to include pages 1–12 and start OCR on page 3.
-
-[![Sōta Folio converting a scanned PDF and an EPUB to KFX, with Auto, Windows OCR and PaddleOCR choices, page ranges, Adaptive Ink and optional AI review](https://raw.githubusercontent.com/xinhuayu/sota-folio/5f27ea18100098530457676e3d4234988677901c/docs/images/sota-folio-in-use.png)](https://raw.githubusercontent.com/xinhuayu/sota-folio/5f27ea18100098530457676e3d4234988677901c/docs/images/sota-folio-in-use.png)
 
 ## What it does
 
 - **Recover text from scans.** Use offline PaddleOCR v6 to recognize scanned pages. Sōta Folio reconstructs reading order, joins broken paragraphs and words, and removes repeated page headings and page numbers.
-- **Preserve book layouts.** For PDFs without bookmarks, Sōta Folio can recognize numbered English chapter headings even when the letters are spaced apart. It groups hanging index entries by column and renders rotated tables and diagrams with their labels as a single image. Text inside these images stays fixed when you resize the surrounding paragraphs.
+- **Keep scanned diagrams compact.** For single-image black-and-white scans, the converter crops on the original pixel grid when possible. It checks the rendered pixels before saving a one-bit PNG so gray shading and colored annotations survive. The conversion report counts these crops and records supported Chinese OCR corrections at line breaks. Unresolved wording is flagged for review.
+- **Reuse reviewed OCR lines in scripts.** The optional PDF configuration field `reviewed_ocr` accepts a `pdf_sha256` digest and a `lines` list. Each entry needs a one-based physical PDF `page`, the complete OCR line `before` and its corrected text `after`. The converter rejects a different PDF and skips ambiguous or missing lines. Keep correction files private because they contain source text.
+- **Recover missing contents links.** For Chinese books with no useful PDF bookmarks, Sōta Folio can match entries in the printed contents to headings and page numbers in the text. It accounts for unnumbered dividers and repeated section names. Check the report for entries it could not place.\n- **Preserve book layouts.** For PDFs without bookmarks, Sōta Folio can recognize numbered English chapter headings even when the letters are spaced apart. It groups hanging index entries by column and renders rotated tables and diagrams with their labels as a single image. Text inside these images stays fixed when you resize the surrounding paragraphs.
+- **Keep the meaning of printed text.** For PDFs with a digital text layer, raised and lowered characters (10⁵, H₂O), italics, bold and web links carry over. Pages with up to five text columns are read column by column, and aligned tables without ruled lines stay as pictures. A hyphen at a line end is kept when the book or the two words suggest a compound, such as “evidence-based”. The conversion report lists those choices under `line_end_hyphens_kept` and names pages where text at the page edge was left out.
 - **Customize EPUB.** Adjust paragraph cleanup, reader typography, whitespace, and image handling. The app can remove embedded fonts, repair cover information, and retain real diagrams and equations. An EPUB validated at this stage is the shared input for the other export formats.
 - **Export with modified Boko.** Write reflowable, unencrypted KFX locally. The bundled Rust source handles nested contents, EPUB body anchors, illustration destinations, and a readable opening. It preserves publisher index markers and multiple authors, repairs legacy cover links, and reports unresolved links. Invalid print page references are listed in the conversion report.
-- **Reduce KFX image size.** KFX conversion defaults to grayscale artwork and keeps the color cover. It uses a smaller image only if it passes quality checks at the original dimensions. Large opaque PNGs may become high-quality JPEGs. Choose **Lossless** for color-coded diagrams or maps. For existing books, use **Tools → Compress KFX images → Grayscale artwork, keep color cover**. Scripts can set `kfx_grayscale` to `False` to keep color.
+- **Reduce KFX image size.** KFX conversion defaults to grayscale artwork and keeps the color cover. It uses a smaller image only if it passes quality checks at the original dimensions. Large opaque PNGs may become high-quality JPEGs. Choose **Keep original** under **Pictures** for color-coded diagrams or maps. For existing books, use the **Shrink** tab. Scripts can set `kfx_grayscale` to `False` to keep color.
 - **Check symbols and book details.** The converter recognizes common list markers and legacy punctuation and checks for hex-encoded PDF titles. For Kindle output, an unidentified private character becomes □ and the report flags it for comparison with the source. Sōta Folio decodes legacy hexadecimal titles and author names, then compares the saved KFX title and author with the prepared book. If either field is missing, unreadable or different, the conversion report flags it for review. Check the title page before copying a flagged book to Kindle.
-- **Compress line drawings with Adaptive Ink.** For illustrated books, choose Adaptive Ink (KFX) under Images or Tools → Compress KFX images → Adaptive Ink for line drawings. The app looks for grayscale JPEG drawings on light paper and tries 8 or 16 shades without resizing. It keeps the original image if compression fails the shading checks or saves no space. Color artwork and the identified cover stay unchanged. This mode is lossy. Check fine lines, especially in books that mix drawings and photographs. For scripts, set `kfx_adaptive_ink` to `True` in the `convert_book` configuration.
-- **Review equation images.** Select one EPUB and choose Tools → Review equation images. Browse images or jump by number. Enter inline text or simple presentation MathML, such as `<math display="block"><mfrac><mn>1</mn><mn>2</mn></mfrac></math>`. Leave other entries blank to keep the images. Confirm the replacements and save the new KFX locally. Review is manual and applies to this conversion only.
-- **Check the result.** Record malformed markup, invalid characters, missing resources, and broken links when found. Repair issues where the destination can be determined. For KFX, the app reads the output back to check the opening, contents order and nesting, internal links, illustrations, short sections, samples from longer chapters, and explicitly marked MathML. It converts inline and standalone SVG art to PNG for Kindle compatibility. These checks cannot guarantee that every link leads to the intended passage or that every diagram renders correctly on a device. A KFX that needs review is saved locally and skipped by automatic Kindle transfer.
+- **Compress line drawings with Adaptive Ink.** For illustrated books, choose **Adaptive Ink for line drawings** under **Pictures**, or in the **Shrink** tab for existing KFX books. The app looks for grayscale JPEG drawings on light paper and tries 8 or 16 shades without resizing. It keeps the original image if compression fails the shading checks or saves no space. Color artwork and the identified cover stay unchanged. This mode is lossy. Check fine lines, especially in books that mix drawings and photographs. For scripts, set `kfx_adaptive_ink` to `True` in the `convert_book` configuration.
+- **Review equation images.** Select an EPUB, choose KFX, and click **More options → Replace equation pictures**. Browse images or jump by number. Enter inline text or simple presentation MathML, such as `<math display="block"><mfrac><mn>1</mn><mn>2</mn></mfrac></math>`. Leave other entries blank to keep the images. Confirm the replacements and save the new KFX locally. Review is manual and applies to this conversion only.
+- **Check the result.** Record malformed markup, invalid characters, missing resources, and broken links when found. Repair issues where the destination can be determined. For KFX, the app reads the output back to check the opening, contents order and nesting, internal links, illustrations, the full normalized text of each section, table rows and cell counts, and explicitly marked MathML. It converts inline and standalone SVG art to PNG for Kindle compatibility. These checks cannot guarantee that every link leads to the intended passage or that every diagram renders correctly on a device. A KFX that needs review is saved locally and skipped by automatic Kindle transfer.
 - **Read or preview a book offline.** Open an EPUB, AZW3, or unencrypted KFX in the browser reader and check the text, contents links, and illustrations before copying to a device.
 - **Review text with AI when an API is available.** Supply your own OpenAI API key and authorize transmission. Review can screen for likely OCR mistakes, missing text, broken sentences, and passages that are hard to read. Use the original PDF for source checks and approve proposed edits before saving a separate EPUB. [AI review and privacy](docs/AI_REVIEW.md)
 
@@ -79,15 +118,23 @@ If two books in a batch would get the same Kindle filename, the second gets a nu
 
 A PDF bookmark can point to a valid page that belongs to another chapter. Sōta Folio compares unmatched bookmarks with printed headings in the selected pages. When it finds a unique match, it moves the link and records the old and new page numbers in the conversion report. If several pages match, it keeps the original destination and flags the ambiguity. A chapter list you supply takes precedence.
 
+Some scanned Chinese books have a bookmark for each page. When the printed contents and chapter headings agree, Sōta Folio uses named parts, chapters and sections to rebuild the contents. Review any unconfirmed page numbers in the report.
+
 The converter also recognizes repeated divider headings, separates long chapter titles from body text, and keeps introductory sections that precede the first bookmark. For KFX, it looks for a reading start such as a preface or introduction while keeping the cover and contents accessible.
 
 When a PDF starts with a single cover image followed by digital text, automatic conversion can use the original artwork at its natural proportions and trim wide blank borders. This avoids a second page of OCR text from the cover. Check the cover and author in the saved book, especially when the converter recovered missing metadata.
 
-Open **Preview in browser → Contents** and try a chapter near the beginning, middle, and end. Check the heading and first paragraph after each jump. A link that opens successfully can still lead to the wrong passage.
+Open **Preview → Contents** and try a chapter near the beginning, middle, and end. Check the heading and first paragraph after each jump. A link that opens successfully can still lead to the wrong passage.
 
 ## Tables and charts in scanned PDFs
 
 PDF-to-EPUB and PDF-to-KFX automatically crop detected tables and charts with their captions, legends, axis labels, and adjoining source notes or footnotes. Surrounding prose stays searchable and reflows when you change the reader's font size. If Sōta Folio cannot establish a reliable crop for a detected table or figure, it keeps the full scanned page to preserve the graphic.
+
+When a chart follows a table on the same page, the converter uses the bottom of the table to limit the chart crop. It checks slightly tilted or interrupted table rules and distinguishes common Chinese figure references in running text from captions. Check pages with several overlapping figures or unruled tables in the reader.
+
+If an existing EPUB already has carefully cropped artwork, use that EPUB for integrity review with the original PDF. Saving approved text corrections as a separate EPUB preserves the illustrations and links. Convert that reviewed EPUB to KFX to reuse its layout. A fresh conversion from the PDF cannot recover hand-selected crop boundaries from another edition.
+
+On line charts, check the first and last tick marks and make sure the legend is in the same picture as the plot. Sōta Folio uses aligned numbers to keep sparse axes together and recognizes some vertical category labels. Inspect both halves of tables that continue onto the next page. Use **Keep original** when colors distinguish data series.
 
 For PDFs with vector artwork, the converter checks for text between neighboring tables before extending a crop. It preserves detected decision trees and stacked fractions as high-resolution crops when reading their labels as ordinary text would lose the layout. Text contained in those crops is part of the image. Inspect the converted book for complex equations, diagram labels, and page order.
 
@@ -95,13 +142,13 @@ The converter distinguishes linked citation underlines from fraction bars so mor
 
 ## Conversion settings
 
-Open **Optional settings** to change PDF page ranges, OCR, text and image cleanup, file naming, or Kindle transfer. Review the saved book and any warnings before transferring it to a reader.
+Select a book to change its page range, language, pictures, text recognition or cleanup. Use **Settings** for file naming and Kindle replacement. Review the saved book and any warnings before transferring it to a reader.
 
 OCR quality depends on the page image, language packs, and layout. Check faint text, multi-column pages, diagrams, and fine mathematical notation against the source. Pages that remain image-only lack searchable text unless the converter recovers a text layer.
 
 ## Browser reader
 
-Choose **Tools → Open browser reader** or **Preview in browser** after a conversion. Drop an EPUB, AZW3, or unencrypted KFX into the reader, or use **Open book**. Keep Sōta Folio open while reading. Use a current desktop browser such as Edge or Chrome.
+Open the **Read** tab, or click **Preview** after a conversion. Drop an EPUB, AZW3, or unencrypted KFX into the reader, or use **Open a book**. Keep Sōta Folio open while reading. Use a current desktop browser such as Edge or Chrome.
 
 For a quick check without opening the converter, double-click **Open Sota Folio Reader.cmd**. You can also pass a book path in PowerShell. Leave the command window open while reading. Press Enter or Ctrl+C in that window to stop the local reader.
 
@@ -115,7 +162,11 @@ KFX previews use Boko to convert the book to EPUB in memory. Browser previews he
 
 ## Privacy
 
-Normal conversion, validation, and browser reading run locally. The reader uses a loopback address and keeps reading positions in your Windows local app data. API review requires a key and explicit permission. Source documents, conversions, review folders, and credentials belong outside the repository.
+Normal conversion, validation, and browser reading run locally. The reader uses a loopback address and keeps reading positions in your Windows local app data. API review requires a key and explicit permission. Saved conversion reports retain book file names and internal EPUB links. They hide local folder paths. Check the file names before sharing a report. AI review folders keep full paths so that a review can be resumed, so keep them private. Source documents, conversions, review folders, and credentials belong outside the repository.
+
+## Windows downloads
+
+The [published Windows release](https://github.com/xinhuayu/sota-folio/releases/latest) may differ from a local development build. To run the version described here, use the launcher in the folder that contains this README.
 
 ## Source and licensing
 

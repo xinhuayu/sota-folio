@@ -176,7 +176,7 @@ def convert_mobi(source,destination,*,force=False,text_compression='palmdoc',rem
                 after.writestr(info,data)
         if remove_watermark:
             cleaned=work/'cleaned.epub'
-            with cleaned.open('wb') as f:write_clean_epub(normalized,f,'oceanofpdf.com')
+            with cleaned.open('wb') as f:write_clean_epub(normalized,f,'')
             normalized=cleaned
         if dest.suffix.lower()=='.azw3':convert_epub(normalized,output,fallback_title=src.stem,text_compression=text_compression)
         else:shutil.copyfile(normalized,output)

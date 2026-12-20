@@ -2,6 +2,8 @@
 
 Build from a clean checkout of the revision you plan to tag. Keep the previous release pair outside the build output folder. Use the same revision for the portable app, corresponding source, and release tag.
 
+Capture the four tabs and the expanded options and result panels using the Windows launcher at native display scaling. Use generic inputs, a clean preferences folder and no personal paths. Check each screenshot in `docs/images` at full size. Include every referenced PNG in `APP_FILES` in `Build/build.py`. Verify the links in the extracted README.
+
 Before publishing, compare both ZIPs with **SHA256SUMS.txt** and check the portable hash in **SOURCE-MANIFEST.json** inside the source ZIP. Inspect the archive entries for user paths, credentials, review data, books, and converted files. Regression tests should generate synthetic inputs in temporary folders.
 
 ## Verify offline OCR

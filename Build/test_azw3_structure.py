@@ -6,6 +6,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from sota_folio.marks import KNOWN_SITES
 from sota_folio.convert.azw3._kf8.palmdoc import palmdoc_decompress
 from Build.test_compact_azw3 import decode_huffman
 from sota_folio.convert.epub.watermarks import clean_epub_watermarks
@@ -102,7 +103,7 @@ def check_book(path):
         fragment = raw[start + length:start + length + chunk[6][1]]
         complete = part[:insert] + fragment + part[insert:]
         ET.fromstring(complete)
-        assert b"oceanofpdf.com" not in complete.lower()
+        assert KNOWN_SITES[0].encode() not in complete.lower()
         documents.append(complete)
     assert b"First chapter text" in documents[0]
     assert b"</span>" in documents[0], "Empty non-void elements need explicit end tags"
@@ -138,7 +139,7 @@ def main():
                 archive.writestr(name + ".xhtml",
                     '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>' + name +
                     '</title></head><body>' + body +
-                    '<div><p>OceanofPDF.com</p></div></body></html>')
+                    f'<div><p>{KNOWN_SITES[0]}</p></div></body></html>')
             archive.writestr("nav.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"
                 xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head>
                 <body><nav epub:type="toc"><ol>

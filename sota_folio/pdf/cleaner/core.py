@@ -7,7 +7,7 @@ import io
 import math
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -48,6 +48,11 @@ class Candidate:
         return "tagged as watermark" in self.hints or len(self.hints) >= 2
 
     @property
+    def named(self) -> bool:
+        """The words themselves say it is a mark. A web address alone is often a journal footer."""
+        return self.kind == "text" and "typical wording" in self.hints
+
+    @property
     def label(self) -> str:
         text = self.text if len(self.text) <= 70 else self.text[:67] + "..."
         return f'"{text}"' if self.kind == "text" else text
@@ -57,6 +62,8 @@ class Candidate:
 class Report:
     output: Path
     removed: list[Candidate]
+    removed_pages: list[int] = field(default_factory=list)
+    retained_pages: list[int] = field(default_factory=list)
     pages_changed_outside: list[int] = field(default_factory=list)
     pages_text_changed: list[int] = field(default_factory=list)
     pages_remaining: list[int] = field(default_factory=list)  # a chosen image is still there
@@ -275,8 +282,25 @@ def _find(view, pdf, min_share) -> list[Candidate]:
             text = _text(gone)
             xs0, ys0, xs1, ys1 = zip(*(c.bbox for c in gone))
             box = (min(xs0), min(ys0), max(xs1), max(ys1))
-            add("text", text, ("text", text, round(gone[0].size), gone[0].angle),
+            add("text", text, ("text", text, round(gone[0].size), gone[0].angle, gone[0].color, gone[0].alpha, round(gone[0].size, 1)),
                 group, [box], _text_hints(gone, text), gone)
+
+    # A drawing key omits ink colour, opacity and font encoding. A trial on
+    # the first page alone cannot authorize deleting every matching run.
+    from ..preprocess import automatic_candidate
+    for candidate in merged.values():
+        if candidate.kind != "text" or not automatic_candidate(candidate):
+            continue
+        appearance = None
+        for number in candidate.pages:
+            checkpoint()
+            removed = _Trial(view, pdf, number - 1, memo).gone(candidate.keys)
+            styles = {(ch.color, ch.alpha, ch.angle, round(ch.size, 1)) for ch in removed}
+            if (len(styles) != 1 or _text(removed) != candidate.text
+                    or (appearance is not None and appearance != styles)):
+                candidate.hints.append("mixed appearance")
+                break
+            appearance = styles
 
     found = sorted(merged.values(), key=lambda c: (-c.likely, -len(c.hints), -len(c.pages), c.text))
     for n, cand in enumerate(found, 1):
@@ -284,14 +308,34 @@ def _find(view, pdf, min_share) -> list[Candidate]:
     return found
 
 
-def find_watermarks(path, min_share: float = 0.3) -> list[Candidate]:
+def find_watermarks(path, min_share: float = 0.3, first=None, also=()) -> list[Candidate]:
     """List text and images repeated at one place on at least ``min_share`` of pages.
 
     Likely watermarks come first. Running headers, footers and logos are listed too.
+    ``first`` looks at that many opening pages only. ``also`` = (signatures, opening pages)
+    adds marks chosen from a look at the opening pages that are too rare in the whole file.
     """
     view, pdf = _open(path)
     with view, pdf:
-        return _find(view, pdf, min_share)
+        if first and len(pdf.pages) > first:
+            del pdf.pages[first:]       # in memory only
+        found = _find(view, pdf, min_share)
+        if also:
+            signatures, opening = also
+            missing = set(signatures) - {c.signature for c in found}
+            if missing:
+                memo, drawn = {}, defaultdict(set)
+                for number, page in enumerate(pdf.pages, 1):
+                    checkpoint()
+                    for unit in scan(page, memo)[1]:
+                        drawn[unit.key].add(number)
+                del pdf.pages[opening:]
+                for cand in _find(view, pdf, min_share):
+                    if cand.signature in missing:
+                        cand.keys |= {key for key in drawn if key[:2] == cand.signature}
+                        cand.pages = sorted(set().union(*(drawn[key] for key in cand.keys)))
+                        found.append(cand)
+        return found
 
 
 def _apply(view, pdf, keys, background, progress=None, exclude=()):
@@ -303,9 +347,22 @@ def _apply(view, pdf, keys, background, progress=None, exclude=()):
             hits[pno] = []
             continue
         instrs, units = scan(page, memo)
-        hits[pno] = [u for u in units if u.key in keys]
+        # Operator keys alone cannot distinguish a pale overlay from real
+        # text printed in the same place. Check manual choices in previews too.
+        local = {u.key for u in units if u.key in keys}
+        trial = None
+        for candidate in {id(keys[k]): keys[k] for k in local}.values():
+            if candidate.kind != "text":
+                continue
+            trial = trial or _Trial(view, pdf, pno, memo)
+            gone = trial.gone(candidate.keys)
+            styles = {(ch.angle, ch.color, ch.alpha, round(ch.size, 1)) for ch in gone}
+            if _text(gone) != candidate.text or styles != {candidate.signature[3:]}:
+                local.difference_update(candidate.keys)
+                keys.retained.add(pno + 1)
+        hits[pno] = [u for u in units if u.key in local]
         if hits[pno]:
-            page.obj.Contents = pdf.make_stream(without(instrs, units, keys))
+            page.obj.Contents = pdf.make_stream(without(instrs, units, local))
         if background and clean_page(view, page, units, background, done):
             whitened.append(pno + 1)
         if progress:
@@ -313,8 +370,10 @@ def _apply(view, pdf, keys, background, progress=None, exclude=()):
     return hits, whitened
 
 
-def _keys(chosen) -> set:
-    return set().union(*(c.keys for c in chosen))
+class _Selection(dict):
+    def __init__(self, chosen):
+        super().__init__((key, c) for c in chosen for key in c.keys)
+        self.retained = set()
 
 
 def preview(path, page: int, width: int, height: int, candidate=None, result=None):
@@ -340,15 +399,27 @@ def preview(path, page: int, width: int, height: int, candidate=None, result=Non
             with pikepdf.new() as one:
                 one.pages.append(pdf.pages[pno])
                 data = io.BytesIO()
-                one.save(data)
+                one.save(data, compress_streams=False)   # the same bytes keep the same key
             with pymupdf.open("pdf", data.getvalue()) as single, \
                     pikepdf.open(io.BytesIO(data.getvalue())) as edit:
-                _apply(single, edit, _keys(chosen), background)
+                _apply(single, edit, _Selection(chosen), background)
                 data = io.BytesIO()
                 edit.save(data)
             with pymupdf.open("pdf", data.getvalue()) as single:
                 png, zoom, rotation = _render(single[0], width, height)
     return png, [tuple(pymupdf.Rect(b) * rotation * zoom) for b in boxes], count
+
+
+def mark_preview(path, candidate, page: int, size: int = 1700):
+    """One page for a quick look: (page picture, boxes, the same page without the mark, page count)."""
+    if candidate.kind != "text":
+        # The opening pages may not show every place where the same picture is drawn.
+        with pikepdf.open(path) as pdf:
+            here = {u.key for u in scan(pdf.pages[page - 1], {})[1] if u.key[:2] == candidate.signature}
+        candidate = replace(candidate, keys=candidate.keys | here)
+    before, boxes, count = preview(path, page, size, size, candidate)
+    after = preview(path, page, size, size, result=([candidate], None))[0] if boxes else None
+    return before, boxes, after, count
 
 
 def _render(page, width, height):
@@ -449,12 +520,15 @@ def remove_watermarks(path, chosen=(), output=None, background=None, progress=No
         raise WatermarkError(f"output already exists: {output}")
     view, pdf = _open(path)
     with view, pdf, staged_book(output, False, []) as stage:
-        hits, whitened = _apply(view, pdf, _keys(chosen), background, progress, exclude)
+        selection = _Selection(chosen)
+        hits, whitened = _apply(view, pdf, selection, background, progress, exclude)
         if not chosen and not whitened:
             raise WatermarkError("no scanned page with a grey or yellow background was found")
         pdf.remove_unreferenced_resources()  # so the mark is not left behind unseen
         pdf.save(stage)
-        report = Report(output, chosen, pages_whitened=whitened)
+        report = Report(output, chosen, pages_whitened=whitened,
+                        removed_pages=[n + 1 for n, units in hits.items() if units],
+                        retained_pages=sorted(selection.retained))
         if chosen and not any(hits.values()):
             raise WatermarkError("Selection no longer matches. Inspect the PDF again.")
         with pymupdf.open(stage) as out, pikepdf.open(stage) as saved:

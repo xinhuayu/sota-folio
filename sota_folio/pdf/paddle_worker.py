@@ -113,6 +113,26 @@ def prefer_retry(old, new):
             and new[2] >= old[2] and len(new[0]) >= .75 * len(old[0]))
 
 
+def prose_retry(base, other):
+    """Limit extra raster work to doubtful Chinese prose, excluding short labels."""
+    return (base[0] != other[0] and base[2] < .55 and other[1] >= .8
+            and sum("一" <= ch <= "鿿" for ch in base[0]) >= 10)
+
+
+def alternate_lines(reader, crops, indices):
+    # Separate touching strokes on one pass and give clipped lines breathing
+    # room on another. The original raster remains untouched for artwork.
+    if not indices:
+        return {}
+    thin = [cv2.dilate(crops[i], np.ones((2, 2), np.uint8)) for i in indices]
+    padded = [cv2.copyMakeBorder(crops[i], 2, 2, 3, 3, cv2.BORDER_CONSTANT,
+                                 value=(255, 255, 255)) for i in indices]
+    softened = [cv2.GaussianBlur(crops[i], (5, 5), .6) for i in indices]
+    a = recognize(reader.small, thin, reader.keys)
+    b = recognize(reader.medium, padded + softened, reader.keys)
+    return {i: (a[j], b[j], b[j+len(indices)]) for j, i in enumerate(indices)}
+
+
 class Reader:
     def __init__(self):
         self.keys = [""] + verified("small.txt").read_text("utf8").split("\n") + [" "]
@@ -130,26 +150,40 @@ class Reader:
         readings = recognize(self.small, crops, self.keys)
         retry = [i for i, r in enumerate(readings) if uncertain(r)]
         stats = dict(uncertain=len(retry), retried=0, changed=0)
+        alternatives = {}
         if retry and self.medium is not False:
             try:
                 if self.medium is None:
                     self.medium = session("medium_rec.onnx")
                 second = recognize(self.medium, [crops[i] for i in retry], self.keys)
                 stats["retried"] = len(second)
-                for i, replacement in zip(retry, second):
+                pairs = dict(zip(retry, second))
+                difficult = [i for i in retry if prose_retry(readings[i], pairs[i])]
+                try:
+                    extras = alternate_lines(self, crops, difficult)
+                except Exception as exc:
+                    print("Extra scan pass unavailable:", type(exc).__name__, file=sys.stderr)
+                    extras = {}
+                for i, replacement in pairs.items():
+                    original = readings[i]
                     if prefer_retry(readings[i], replacement):
                         stats["changed"] += int(readings[i][0] != replacement[0])
                         readings[i] = replacement
+                    if i in extras:
+                        alternatives[i] = [t for t, mean, _ in (original, replacement, *extras[i])
+                                           if mean >= .80 and len(t) == len(readings[i][0])]
             except Exception as exc:
                 self.medium = False
                 print("Medium unavailable:", type(exc).__name__, file=sys.stderr)
         rows = []
-        for box, (text, confidence, _) in zip(regions, readings):
+        for i, (box, (text, confidence, _)) in enumerate(zip(regions, readings)):
             if confidence < .25 or not text:
                 continue
             x, y = box.min(axis=0).tolist()
             right, bottom = box.max(axis=0).tolist()
             rows.append(dict(text=text, x=x, y=y, right=right, bottom=bottom))
+            if len(alternatives.get(i, ())) >= 3:
+                rows[-1]["alternatives"] = alternatives[i]
         rows.sort(key=lambda row: (row["y"], row["x"]))
         return dict(rows=rows, stats=stats)
 

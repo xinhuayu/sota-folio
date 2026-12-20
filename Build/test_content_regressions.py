@@ -84,7 +84,7 @@ def check_text_rules():
 
 
 def check_encodings(root):
-    sample = ('朱镕基和喆的故事。' * 30 + '这是一个普通的中文文本文件，用于测试编码检测。' * 20)
+    sample = ('镕和喆是少见的字。' * 30 + '这是一个普通的中文文本文件，用于测试编码检测。' * 20)
     assert decode_text(sample.encode('gbk')) == sample
     mixed = '這是一本繁體中文書籍，內容包括歷史背景、文化研究與相關文獻。' * 100 + '日本語の「あ」。'
     source = root / 'traditional.txt'

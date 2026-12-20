@@ -26,15 +26,22 @@ from PIL import Image, ImageFilter
 from sota_folio.images import optimize_image
 from sota_folio.convert.epub.repair import clean_xml_text
 from sota_folio.convert.epub.structure import XHTML, validate_epub, xhtml
+from sota_folio.filenames import source_stem
 from sota_folio.files import staged_book
-from .illustrations import caption_kind, line_rect, prose_line, scan_illustrations, source_notes
+from sota_folio.marks import DATE_LINE, DOWNLOAD_DATE, exact_match, known_notice, notice, stamp_date
+from .illustrations import caption_kind, line_rect, picture_credits, prose_line, scan_illustrations, source_notes
 from .scanner import (
-    OcrLanguageUnavailable, confident_blank_scan, layout_sensitive_scan, local_ocr,
+    OcrFailed, OcrLanguageUnavailable, confident_blank_scan, layout_sensitive_scan, local_ocr,
     ocr_candidate, preferred_engine, readable_scan_line, scan_background, scan_sized_region,
     scan_table_rotation, usable_scan_text,
 )
 from sota_folio.convert.epub.repair import decode_library_field, pdf_title
-from .text import LIST_MARKERS, book_vocabulary, join_text, normalize, pdf_author, pdf_lines
+from .layout import (
+    add_links, attach_script, edge_text, gutters, latin_language, other_script, several_columns, unruled_tables,
+)
+from . import book_outline, scan_proof
+from .text import imprint_spellings, repair_scan_text
+from .text import LIST_MARKERS, append, book_vocabulary, join_text, markup, normalize, pdf_author, pdf_lines
 from .vector import decision_trees, fraction_crops, segments, stacked_fractions
 
 # A bare number in the page margin is a folio. Roman folios are lowercase
@@ -48,7 +55,7 @@ IMAGE_FORMATS = {"png", "jpeg", "jpg", "gif", "webp"}
 SENTENCE_END = re.compile(r"""[。！？.!?][”’」』）)"']*$""")
 CSS = """html,body,p,h1,h2,h3,li,blockquote,figcaption{text-align:justify}body{font-family:serif;line-height:1.7;margin:5%}h1{font-size:1.55em;line-height:1.4;margin:1em 0 1.5em}h2,h3{line-height:1.5}p{text-indent:2em;margin:0 0 .7em;text-align:justify}.note{font-size:.85em;text-indent:0}figure{margin:1em 0;text-align:center}img{max-width:100%;height:auto}.cover{margin:0}.cover img{max-height:90vh}li{margin:.5em 0}.table-wrap{overflow-x:auto}table{border-collapse:collapse;max-width:100%;margin:.8em 0}td{border:1px solid;padding:.25em .4em}caption{text-align:justify}"""
 FRONT = re.compile(
-    r"^(版权|版權|书名页|書名頁|封面|目\s*[录錄]|出版信息|copyright|(?:table of )?contents$|title page$|cover$)",
+    r"^(版权|版權|书名页|書名頁|封面|目\s*[录錄]|出版信息|copyright|(?:table of )?contents$|title page$|cover(?: page)?$)",
     re.I,
 )
 CHAPTER = re.compile(
@@ -60,6 +67,12 @@ DIVIDER_LABEL = re.compile(
 )
 FIELDS = {
     "remove_watermark",
+    "remove_marks",
+    "preview_marks",
+    "keep_marks",
+    "exact_watermark",
+    "save_cleaned_pdf",
+    "remove_footnotes",
     "title",
     "author",
     "azw3_text_compression",
@@ -71,6 +84,7 @@ FIELDS = {
     "top_margin",
     "bottom_margin",
     "drop_text_patterns",
+    "reviewed_ocr",
     "images",
     "keep_full_page_scans",
     "columns",
@@ -108,6 +122,8 @@ def int_in_range(value, maximum):
 
 def load_config(path, pages):
     cfg = json.loads(local_path(path).read_text(encoding="utf-8-sig")) if path else {}
+    if not isinstance(cfg.get("exact_watermark", ""), str):
+        raise ValueError("exact_watermark must be text")
     unknown = set(cfg) - FIELDS
     if unknown:
         raise ValueError(f"Unknown config fields: {sorted(unknown)}")
@@ -153,7 +169,7 @@ def load_config(path, pages):
             raise ValueError(f"Invalid figure region: {region}")
     if cfg.get("images", "retain") not in ("retain", "omit"):
         raise ValueError("images must be retain or omit")
-    for key in ("clean_ocr_background", "skip_blank_pages", "remove_watermark"):
+    for key in ("clean_ocr_background", "skip_blank_pages", "remove_watermark", "remove_footnotes"):
         if type(cfg.get(key, True)) is not bool:
             raise ValueError(key + " must be true or false")
     if type(cfg.get("keep_full_page_scans", False)) is not bool:
@@ -182,6 +198,8 @@ def column_gutter(lines, rect, mode):
         return None
     if mode == "two":
         return (rect.x0 + rect.x1) / 2
+    if several := several_columns(lines, rect):
+        return several
     width = rect.width
     long_lines = [
         line
@@ -203,9 +221,10 @@ def column_gutter(lines, rect, mode):
 
 
 def column_side(x, right, gutter):
-    if gutter is None or x < gutter < right:
+    edges = gutters(gutter)
+    if not edges or any(x < edge < right for edge in edges):
         return None
-    return 0 if right <= gutter else 1
+    return sum(x >= edge for edge in edges)
 
 
 def reading_order(events, gutter):
@@ -213,15 +232,15 @@ def reading_order(events, gutter):
     if gutter is None:
         return ordered
     result = []
-    columns = [[], []]
+    columns = [[] for _ in range(len(gutters(gutter)) + 1)]
     for event in ordered:
         side = column_side(*event[-2:], gutter)
         if side is None:
-            result.extend(columns[0] + columns[1] + [event])
-            columns = [[], []]
+            result.extend([item for column in columns for item in column] + [event])
+            columns = [[] for _ in columns]
         else:
             columns[side].append(event)
-    return result + columns[0] + columns[1]
+    return result + [item for column in columns for item in column]
 
 
 def simple_table_cells(page, table, rect):
@@ -250,15 +269,37 @@ def simple_table_cells(page, table, rect):
                 content = list(pdf_lines(page, clip=fitz.Rect(box)))
                 if any(row.get("wingdings_markers_replaced") or row.get("pdf_font_codes_repaired") for row in content):
                     values[index] = "\n".join(row["text"] for row in content)
+    elif any(row["size"] <= .86 * other["size"] for row in small_rows(page, rect) for other in small_rows(page, rect)):
+        # Raised and lowered figures change the meaning of a number.
+        for grid_row, values in zip(table.rows, cells):
+            for index, box in enumerate(grid_row.cells):
+                value = ""
+                last = None
+                for row in pdf_lines(page, clip=fitz.Rect(box)):
+                    if not row["text"]:
+                        continue
+                    attached = attach_script(last, row) if last else None
+                    value = attached or (append(value + "\n" if value else "", row["text"]) if not getattr(value, "marks", ())
+                                         else append(append(value, "\n"), row["text"]))
+                    last = dict(row, text=value, size=max(row["size"], last["size"] if attached else 0),
+                                order_y=last["order_y"] if attached else row["order_y"])
+                if getattr(value, "marks", ()) and normalize(value) == normalize(values[index]):
+                    values[index] = value
     return cells
 
 
+def small_rows(page, rect):
+    """Every printed size used inside a table."""
+    return [dict(size=span["size"]) for block in page.get_text("dict", clip=rect, flags=0)["blocks"]
+            for line in block["lines"] for span in line["spans"] if span["text"].strip()]
+
+
 def table_markup(cells, caption):
-    label = f"<caption>{html.escape(caption)}</caption>" if caption else ""
+    label = f"<caption>{markup(caption)}</caption>" if caption else ""
     rows = "".join(
         "<tr>"
         + "".join(
-            f"<td>{html.escape(cell).replace(chr(10), '<br/>')}</td>" for cell in row
+            f"<td>{markup(cell).replace(chr(10), '<br/>')}</td>" for cell in row
         )
         + "</tr>"
         for row in cells
@@ -401,7 +442,7 @@ def crop_text_key(text):
     return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
 
 
-def duplicate_scan_crops(doc, candidates, language, engine="auto"):
+def duplicate_scan_crops(doc, candidates, language, engine="auto", warnings=None):
     """Confirm short crops against the nearby text from the same PDF page."""
     if not candidates:
         return set()
@@ -412,10 +453,19 @@ def duplicate_scan_crops(doc, candidates, language, engine="auto"):
             page = doc[number - 1]
             # Small characters near a crop edge need surrounding words for OCR.
             clip = (box + (-65, -22, 65, 22)) & page.rect
-            raster = page.get_pixmap(matrix=scale, clip=clip, alpha=False)
+            try:
+                raster = page.get_pixmap(matrix=scale, clip=clip, alpha=False)
+                if not raster.width or not raster.height:
+                    raise ValueError("Empty clip")
+            except (RuntimeError, ValueError, ArithmeticError, fitz.mupdf.FzErrorBase):
+                if warnings is not None:
+                    warnings.append(f"Could not verify a duplicate crop on PDF page {number}. Kept the crop.")
+                continue
             sample = crops.new_page(width=raster.width / 2.5, height=raster.height / 2.5)
             sample.insert_image(sample.rect, pixmap=raster)
             captures.append((number, clip, raster.x / 2.5, raster.y / 2.5))
+        if not captures:
+            return set()
         try:
             recognized = local_ocr(
                 crops, range(1, len(crops) + 1), language, minimum_characters=1, engine=preferred_engine(doc, engine)
@@ -535,6 +585,19 @@ def chart_crop(plot, caption, text, clusters, page_rect):
 
 
 def page_artwork(page, cfg, lines):
+    """Figures and tables, including aligned tables that have no ruled lines."""
+    regions = ruled_artwork(page, cfg, lines)
+    if not lines or page.number + 1 in cfg.get("_ocr_lines", {}) or page.number + 1 in cfg.get("_plain_pages", ()):
+        return regions
+    if isinstance(column_gutter(lines, page.rect, cfg.get("columns", "auto")), tuple):
+        return regions  # Columns of prose also line up in rows.
+    for box in unruled_tables(page):
+        if not any((box & old).get_area() >= .25 * min(box.get_area(), old.get_area()) for old, _ in regions):
+            regions.append((box, None))
+    return regions
+
+
+def ruled_artwork(page, cfg, lines):
     regions = [
         fitz.Rect(region["box"]) & page.rect
         for region in cfg.get("figure_regions", [])
@@ -674,41 +737,66 @@ def artwork_caption(lines, rect):
     return []
 
 
-def detect_book_language(source, engine="auto", clean_background=True):
+def detect_book_language(source, engine="auto", clean_background=True, *, config=None):
     """Choose the predominant book language from sampled text and local OCR."""
     with fitz.open(source) as doc:
         if doc.needs_pass:
             raise ValueError("Password-protected PDF: provide a locally unlocked copy")
         if not len(doc):
             raise ValueError("This PDF has no pages.")
-        last = len(doc) - 1
-        sample = sorted({1 + last * pct // 100 for pct in (0, 10, 25, 50, 75, 90, 100)})
+        cfg = config or {}
+        first, last = validate_pdf_page_range(len(doc), cfg.get("start_page"), cfg.get("end_page"))
+        ocr_start = cfg.get("ocr_start_page", first)
+        if not int_in_range(ocr_start, len(doc)):
+            raise ValueError("OCR start page must be within the physical PDF page range.")
+        skipped = set(cfg.get("skip_pages", ()))
+        selected = [p for p in range(first, last + 1) if p not in skipped]
+        if not selected:
+            raise ValueError("The selected page range contains no pages.")
+
+        def sample(numbers):
+            if not numbers:
+                return []
+            return sorted({numbers[(len(numbers) - 1) * pct // 100] for pct in (0, 10, 25, 50, 75, 90, 100)})
+
+        eligible = [p for p in selected if p >= ocr_start] if cfg.get("ocr") != "off" else []
+        candidates = sorted(set(sample(selected)) | set(sample(eligible)))
         texts = []
         scanned = []
-        for p in checked(sample):
+        for p in checked(candidates):
             page = doc[p - 1]
             if ocr_candidate(page):
-                scanned.append(p)
+                if p >= ocr_start and cfg.get("ocr") != "off":
+                    scanned.append(p)
             else:
                 texts.append(page.get_text())
         if scanned and len(scanned) >= sum(len(text.strip()) >= 60 for text in texts):
             # The Chinese recognizers can also detect Latin text. Fall back
             # to another installed recognizer on an English-only PC.
+            selected_engine = preferred_engine(doc, engine, pages=eligible)
+            failure = None
             for language in ("zh-Hans-CN", "zh-TW", "en-US"):
                 try:
-                    recognized = local_ocr(doc, scanned, language, engine=engine, clean_background=clean_background)
+                    recognized = local_ocr(doc, sample(scanned), language, engine=selected_engine,
+                                           clean_background=clean_background)
                 except OcrLanguageUnavailable:
+                    continue
+                except OcrFailed as error:
+                    failure = error
                     continue
                 if recognized:
                     texts.extend(
                         line["text"] for lines in recognized.values() for line in lines
                     )
                     break
+            else:
+                if failure and not any(text.strip() for text in texts):
+                    raise failure
 
     text = "\n".join(texts)
     han = len(re.findall(r"[\u3400-\u9fff]", text))
     latin = sum(len(word) for word in re.findall(r"[A-Za-z]{2,}", text))
-    if han >= max(24, latin / 4):
+    if han >= max(6, latin / 4):
         characters = set(text)
         simplified = len(characters & SIMPLIFIED_HAN)
         traditional = len(characters & TRADITIONAL_HAN)
@@ -716,20 +804,97 @@ def detect_book_language(source, engine="auto", clean_background=True):
             return "zh-TW"
         if simplified >= max(3, 2 * traditional):
             return "zh-Hans-CN"
+        if han >= max(6, latin) and simplified != traditional:
+            return "zh-TW" if traditional > simplified else "zh-Hans-CN"
+        if han >= max(6, latin):
+            return "zh-Hans-CN"
     if latin >= 60 and han < max(12, latin / 8):
         return "en-US"
+    if tag := other_script(text):
+        return tag
     raise ValueError(
         "Could not identify the book language. Choose a language manually, "
         "or select Keep scans without OCR."
     )
 
 
-def margin_download(row, page, cfg):
-    if not cfg.get("remove_watermark", True) or not re.match(r"Downloaded from https?://", row["text"], re.I):
-        return False
+def kept_line(text, cfg):
+    return any(len(sig) >= 2 and sig[0] == "text" and sig[1].strip() == text.strip()
+               for sig in cfg.get("keep_marks", ()))
+
+
+def in_outer_margin(row, page):
     box = line_rect(row) * page.rotation_matrix
     return (box.x0 >= page.rect.width * .9 or box.x1 <= page.rect.width * .1
             or box.y0 >= page.rect.height * .92 or box.y1 <= page.rect.height * .08)
+
+
+def repeated_notices(doc, cfg):
+    """Match the entire notice, preserving case-sensitive URL paths and queries."""
+    if "_repeated_notices" not in cfg:
+        found = defaultdict(set)
+        for number in range(1, len(doc) + 1):
+            rows = cfg.get("_ocr_lines", {}).get(number)
+            try:
+                page = doc[number - 1]
+                if rows is None:
+                    if not re.search(r"download|下载", page.get_text(), re.I):
+                        continue
+                    rows = list(pdf_lines(page))
+            except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
+                continue
+            for row in rows:
+                if notice(row["text"], margin=True) and in_outer_margin(row, page):
+                    found[" ".join(row["text"].split())].add(number)
+        cfg["_repeated_notices"] = {stamp for stamp, numbers in found.items() if len(numbers) >= 3}
+    return cfg["_repeated_notices"]
+
+
+def margin_download(row, page, cfg):
+    """A known site, or the same stamp repeated in the margins. One notice may be a citation."""
+    if kept_line(row["text"], cfg):
+        return False
+    if not cfg.get("remove_watermark", True) or not notice(row["text"], margin=True):
+        return False
+    return in_outer_margin(row, page) and (
+        known_notice(row["text"]) or " ".join(row["text"].split()) in repeated_notices(page.parent, cfg))
+
+
+def notice_rows(rows, page, cfg):
+    """Strip download metadata before estimating columns and paragraph breaks."""
+    if not cfg.get("remove_watermark", True):
+        return set()
+    marked = set()
+    for i, row in enumerate(rows):
+        text = row["text"]
+        if kept_line(text, cfg):
+            continue
+        if (row["y"] > .93 * page.rect.height and text.strip() == "小红书"
+                and row["x"] > .8 * page.rect.width):
+            marked.add(i)
+        if (row["y"] > .90 * page.rect.height
+                and re.fullmatch(r"小红书号\s*[:：]?\s*[A-Za-z0-9_-]{5,30}", text.strip())):
+            marked.add(i)
+            if i and rows[i-1]["y"] > .9 * page.rect.height and rows[i-1]["text"].strip() in {"小红书", "红书"} and not kept_line(rows[i-1]["text"], cfg):
+                marked.add(i-1)
+        if exact_match(text, cfg.get("exact_watermark")):
+            marked.add(i)
+        if not (known_notice(text) or margin_download(row, page, cfg)):
+            continue
+        marked.add(i)
+        if DOWNLOAD_DATE.fullmatch(text.strip()):
+            continue
+        # A date alone is not evidence. Require the next line to be nearby
+        # and in the same column as a download stamp.
+        for j in (i-1, i+1):
+            if not 0 <= j < len(rows):
+                continue
+            other = rows[j]
+            if ((stamp_date(other["text"].strip()) or DOWNLOAD_DATE.fullmatch(other["text"].strip())) and not kept_line(other["text"], cfg)
+                    and abs(row["y"] - other["y"]) <= 2.2 * max(row["size"], other["size"])
+                    and min(row["right"], other["right"]) > max(row["x"], other["x"])):
+                marked.add(j)
+    return marked
 
 
 def landscape_plate(page):
@@ -782,7 +947,7 @@ def index_entries(lines, gutter):
     """Join hanging continuations within each column, never across columns."""
     result = []
     margins = {}
-    for side in (0, 1) if gutter else (None,):
+    for side in range(len(gutters(gutter)) + 1) if gutter else (None,):
         group = [l for l in lines if column_side(l["x"], l["right"], gutter) == side]
         if group:
             margins[side] = min(l["x"] for l in group)
@@ -801,18 +966,131 @@ def index_entries(lines, gutter):
     return result
 
 
+# "A" or "I" before one of these is a word of its own, even in a short document.
+AFTER_CAPITAL = {
+    "A": set("hundred thousand million few little new large small long short single man woman year day "
+             "good great young second number common recent certain book friend word".split()),
+    "I": set("started was had have am will can would did saw went think found once start believe want know "
+             "remember first never often always must may might should suppose hope feel felt lived grew met "
+             "came wrote write read".split()),
+}
+# Real words whose ending is also a word, such as "a-part" and "i-deal".
+WHOLE_WORDS = set("""about acre across adrift afar afield afoot afresh ago aground ahead aide ail aim air ajar akin
+    alight alike alive all allow alone along aloud also am amass amid among amount an and anew angel anger any apace
+    apart apiece are area aria arid arise arose around array art as ascent ash ashore aside ask asleep aspire at atone
+    atop avow await awake award aware awash away awhile awry axis
+    ibid icon ideal ideals idle idol if ill ills imp impart in inch inn inner ion iran irate ire irk iron is isle it
+    item items its""".split())
+
+
+def capital_is_word(letter, text, page, cfg):
+    """Tell "I once" from "Isaac" after a dropped capital. The PDF shows no gap in either."""
+    token = re.match(r"[a-z]+", text)
+    if letter not in AFTER_CAPITAL or not token:
+        return False
+    # Use the following word to distinguish "a part of" from "apart from".
+    if letter == "A" and re.match(r"(?:part of|way (?:of|to)|side of|round of)\b", text):
+        return True
+    if token[0] in AFTER_CAPITAL[letter]:
+        return True
+    if len(token[0]) < 2 or letter.lower() + token[0] in WHOLE_WORDS:
+        return False
+    if "_book_words" not in cfg:
+        texts = []
+        for number in checked(range(1, len(page.parent) + 1)):
+            rows = cfg.get("_ocr_lines", {}).get(number)
+            try:
+                found = ([row["text"] for row in rows] if rows is not None
+                         else page.parent[number - 1].get_text().splitlines())
+            except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
+                continue
+            # The first word may be the rest of a word that began with a dropped capital.
+            texts.extend(re.sub(r"^\s*\S+", "", line) for line in found)
+        cfg["_book_words"] = book_vocabulary(texts)
+    words = cfg["_book_words"]
+    return ({"the", "and", "of"} <= words and token[0] in words
+            and letter.lower() + token[0] not in words)
+
+
+def join_heading_initials(rows, top, bottom, page, cfg):
+    """Recover a display initial whose bounding box may extend above the page."""
+    consumed = set()
+    for i, initial in enumerate(rows):
+        if not re.fullmatch("[A-Z]", initial["text"]) or initial["size"] < 22:
+            continue
+        candidates = []
+        for j, line in enumerate(rows):
+            size = line["size"]
+            if (size >= 16 and initial["size"] >= 1.25 * size
+                    and top <= line["y"] <= bottom and re.match(r"[a-z]{2}", line["text"])
+                    and -.2 * size <= line["x"] - initial["right"] <= .45 * size
+                    and initial["y"] <= line["y"] + .25 * size
+                    and initial["bottom"] >= line["bottom"] - .25 * size):
+                candidates.append(j)
+        if len(candidates) == 1:
+            j = candidates[0]
+            initial_text = initial["text"]
+            if capital_is_word(initial_text, rows[j]["text"], page, cfg):
+                initial_text += " "
+            rows[j] = dict(rows[j], x=initial["x"], text=append(initial_text, rows[j]["text"]))
+            consumed.add(i)
+    return [line for i, line in enumerate(rows) if i not in consumed]
+
+
 def page_lines(page, cfg):
     width, height = page.rect.width, page.rect.height
     top = height * cfg.get("top_margin", 0.025)
     bottom = height * (1 - cfg.get("bottom_margin", 0.035))
     drop_patterns = cfg.get("drop_text_patterns", [])
+    body_edges = cfg.get("_edge_lines", {}).get(page.number + 1, ())
+    plain = page.number + 1 in cfg.get("_plain_pages", ())
     raw = cfg.get("_ocr_lines", {}).get(page.number + 1)
     lines = []
-    for line in pdf_lines(page) if raw is None else raw:
-        text, y = line["text"], line["y"]
-        if not text or not top <= y <= bottom or margin_download(line, page, cfg):
+    rows = raw
+    if raw is None:
+        rows = join_heading_initials(list(pdf_lines(page, split_initial=True)), top, bottom, page, cfg)
+    discarded = notice_rows(rows, page, cfg)
+    if discarded and "_removed_notices" in cfg:
+        cfg["_removed_notices"][page.number + 1] = len(discarded)
+        cfg["_removed_notice_text"][page.number + 1] = [rows[i]["text"].strip() for i in sorted(discarded)]
+    for index, line in enumerate(rows):
+        if index in discarded:
             continue
-        if FOLIO.fullmatch(text) and (y < height * 0.08 or y > height * 0.88):
+        text, y = line["text"], line["y"]
+        if raw is not None and not kept_line(text, cfg):
+            if line["size"] >= .018*height and len(text) < 48:
+                # Number-like debris on decorated, oversized CJK subheads.
+                m = re.fullmatch(r"([\d.%±~=> ]*)([一二三四五六七八九十]+、[\u3400-\u9fff、—]{2,32})([a-zA-Z\d=~ ]*)", text)
+                if m and (len(m[1]) >= 2 or (len(m[3]) >= 3 and not re.fullmatch(r"(?:19|20)\d\d", m[3]))):
+                    if any(x.isdigit() for x in m[1]+m[3]):
+                        text = m[2]
+                        line = dict(line, text=text)
+            # A thin decorative rule beside a large chapter heading can
+            # produce tiny OCR fragments that split the heading in two.
+            if (y < height * .26 and line["x"] < width * .1 and line["size"] < height * .01
+                    and re.fullmatch(r"[.<>~\da-zA-Z]+", text) and re.search("[<>]", text)
+                    and any(abs(h["y"]-y) < height*.06 and h["size"] > 2*line["size"]
+                            and re.fullmatch(r"第[一二三四五六七八九十百零〇两\d]+章", h["text"]) for h in rows)):
+                if "_removed_notices" in cfg:
+                    cfg["_removed_notices"][page.number + 1] = max(1, len(discarded))
+                continue
+            if y < height * .074 and (labels := cfg.get("_verified_running_titles")):
+                label = re.sub(r"^\d{1,4}/[A-Z\d]{0,3}|[A-Z\d]{0,3}/\d{1,4}$", "", normalize(text))
+                if heading_key(label) in labels:
+                    continue
+        at_edge = (line["x"], y, text) in body_edges
+        if not text or not (top <= y <= bottom or at_edge or kept_line(text, cfg)):
+            continue
+        if plain:
+            if cfg.get("_speakers") and (speaker := scan_proof.SPEAKER.match(text)):
+                if fixed := cfg["_speakers"].get(speaker[1]):
+                    text = fixed + text[len(speaker[1]):]
+                    line = line.copy()
+            line["text"] = str(text)  # Invisible text behind a scan has unreliable styles.
+        if (y < height * .09 or y > height * .88) and not kept_line(text, cfg) and (
+                FOLIO.fullmatch(text) or re.fullmatch(
+                    r"(?:[-–—·•]+\s*\d+\s*[-–—·•]+|第\s*\d+\s*页|(?:page|p\.)\s*\d+(?:\s*of\s*\d+)?|\d+\s*/\s*\d*|/\s*\d+)",
+                    text.strip(), re.I)):
             continue
         if not any(re.search(p, text) for p in drop_patterns):
             lines.append(line)
@@ -820,7 +1098,8 @@ def page_lines(page, cfg):
     if page.number + 1 in cfg.get("_index_pages", ()):
         gutter = index_gutter(lines, width) or gutter
     bottom = cfg.get("bottom_margin", 0.045 if gutter is not None else 0.07)
-    lines = [line for line in lines if line["y"] <= height * (1 - bottom)]
+    lines = [line for line in lines if line["y"] <= height * (1 - bottom)
+             or (line["x"], line["y"], line["text"]) in body_edges or kept_line(line["text"], cfg)]
     if gutter is not None or cfg.get("_two_column_document"):
         if page.number > 0:
             header_rules = [
@@ -848,6 +1127,23 @@ def page_lines(page, cfg):
                         for line in notes:
                             line["note"] = True
                         break
+    # An oversized initial can span two lines. Its baseline belongs to
+    # the second line, although the letter is read before the first one.
+    for initial_index, initial in enumerate(lines):
+        if not re.fullmatch("[A-Z]", initial["text"]):
+            continue
+        adjacent = sorted((r for r in lines if
+            initial["size"] >= 2 * r["size"] and
+            # The first line can sit slightly above the top of the letter.
+            initial["y"] - .5 * r["size"] <= r["y"] < initial["bottom"] and
+            -1 <= r["x"] - initial["right"] <= .5 * r["size"]), key=lambda r: r["y"])
+        if (len(adjacent) >= 2 and re.match("[a-z]", adjacent[0]["text"])
+                and abs(adjacent[1]["x"] - adjacent[0]["x"]) < 2
+                and adjacent[0]["bottom"] <= adjacent[1]["y"] + 1):
+            initial = initial.copy()
+            initial["y"] = adjacent[0]["y"]
+            # Use a local copy so subsequent passes see unmodified OCR geometry.
+            lines[initial_index] = initial
     # Fragments of the same printed line are often separate PDF text objects.
     rows = []
     for line in sorted(lines, key=lambda z: (z["y"], z["x"])):
@@ -875,12 +1171,15 @@ def page_lines(page, cfg):
                         and re.match("[a-z]", line["text"]) and line["x"]-last["right"] <= .45*line["size"]):
                     # A dropped capital may share a baseline with the next row.
                     # Use the first body line for ordering and paragraph metrics.
-                    last["text"] += (" " if last["text"] == "I" and re.match(r"(?:started|was|had|have|am|will|can|would|did|saw|went|think|found)\b", line["text"]) else "") + line["text"]
+                    separate = capital_is_word(last["text"], line["text"], page, cfg)
+                    last["text"] = append(last["text"] + (" " if separate else ""), line["text"])
                     for key in ("size", "order_y", "y", "bottom"):
                         if key in line:
                             last[key] = line[key]
                 elif last.get("wingdings_markers_replaced") and last["text"] in LIST_MARKERS:
-                    last["text"] += " " + line["text"]
+                    last["text"] = append(last["text"] + " ", line["text"])
+                elif not plain and raw is None and (attached := attach_script(last, line)):
+                    last["text"] = attached
                 else:
                     last["text"] = join_text(last["text"], line["text"])
                 if count := line.get("wingdings_markers_replaced"):
@@ -891,6 +1190,13 @@ def page_lines(page, cfg):
                 last["bottom"] = max(last["bottom"], line["bottom"])
             else:
                 merged.append(line.copy())
+    if raw is not None:
+        for j in range(len(merged)-1, 0, -1):
+            a, b = merged[j-1:j+1]
+            if (a["text"] in {"图", "圖", "表"} and re.match(r"^\d+[-.－–]\d+\s*.{2,}", b["text"])
+                    and abs(a["y"]-b["y"]) < a["size"]*.4 and abs(a["right"]-b["x"]) < a["size"]):
+                merged[j-1:j+1] = [dict(a, text=a["text"]+b["text"], right=b["right"],
+                                          bottom=max(a["bottom"], b["bottom"]))]
     p = page.number + 1
     excluded = cfg.get("_folio_keys", {}).get(p, set()) | cfg.get(
         "_running_keys", {}
@@ -1072,7 +1378,71 @@ def recurring_folios(doc, pages, cfg):
     return result
 
 
+def footnote_rows(page, lines, consumed, cfg):
+    """Only remove a separated, small-print note block below the prose."""
+    rows = sorted((r for r in lines if id(r) not in consumed), key=lambda r: r["y"])
+    height = page.rect.height
+    if page.number + 1 in cfg.get("_ocr_lines", {}):
+        # A detached reference marker can sort just after its citation.
+        for j in range(1, len(rows)):
+            a, b = rows[j-1:j+1]
+            if (b["y"] > height*.73 and re.fullmatch("[①-⑳]", b["text"])
+                    and b["x"] < a["x"] and abs(a["y"] - b["y"]) < a["size"]*.6):
+                rows[j-1], rows[j] = b, a
+    sizes = Counter(round(r["size"], 1) for r in rows if r["y"] < .72 * height)
+    if not sizes or not cfg.get("remove_footnotes", False):
+        return set()
+    body = sizes.most_common(1)[0][0]
+    marker = re.compile(r"^(?:[①-⑳⁰¹²³⁴⁵⁶⁷⁸⁹*†‡]|\[\d{1,3}\]|[（(]\d{1,3}[）)]|\d{1,3}[.)、]?\s+)")
+    for i, row in enumerate(rows):
+        # OCR rectangles measure the ink, so a circled marker can look
+        # nearly as tall as body type even in a smaller note.
+        circled = (row["y"] > height * .82 and re.match(r"^[①-⑳]", row["text"])
+                   and page.number + 1 in cfg.get("_ocr_lines", {}))
+        separated = (i and page.number + 1 in cfg.get("_ocr_lines", {})
+                     and row["y"] > .74 * height and row["text"].startswith("①")
+                     and row["y"] - rows[i-1]["bottom"] > body * 2
+                     and (re.search(r"(?:出版社|(?:19|20)\d\d|https?://|[Jj]ournal)", "".join(r["text"] for r in rows[i:]))
+                          or any(r["text"].startswith("②") for r in rows[i+1:])))
+        circled = circled or separated
+        repeated = circled and any(re.match(r"^[①-⑳]", r["text"]) for r in rows[i+1:])
+        limit = body * (1.19 if separated else 1.04 if repeated else .99 if circled else .89)
+        if not i or row["y"] < height * .73 or row["size"] >= limit:
+            continue
+        if row["y"] - rows[i-1]["bottom"] < body * .8:
+            continue
+        block = rows[i:]
+        if any(r["size"] >= limit or kept_line(r["text"], cfg)
+               or re.match(r"^(?:资料来源|来源|图|表|注[:：]|source\b|table\b|fig(?:ure)?\b)", r["text"], re.I)
+               for r in block):
+            continue
+        if any((b["y"] < a["bottom"] - body * .3 and not (circled and (
+                    re.fullmatch("[①-⑳]", a["text"]) or re.fullmatch("[①-⑳]", b["text"]))))
+               or b["y"] - a["bottom"] > body * 1.6
+               for a, b in zip(block, block[1:])):
+            continue
+        if row.get("note") or marker.match(row["text"].strip()) or any(
+                .10 * page.rect.width <= d["rect"].width <= .36 * page.rect.width
+                and d["rect"].height <= 2 and rows[i-1]["bottom"] < d["rect"].y0 < row["y"]
+                for d in page.get_drawings()):
+            return {id(r) for r in block}
+    return set()
+
+
 def running_margins(doc, pages, cfg):
+    paired = set()
+    specks = defaultdict(list)
+    for p, rows in cfg.get("_ocr_lines", {}).items():
+        if p not in pages:
+            continue
+        bounds = doc[p-1].rect
+        for row in rows:
+            if (row["size"] < .0075*bounds.height and row["y"] < .18*bounds.height
+                    and row["right"]-row["x"] < .012*bounds.width
+                    and re.fullmatch(r"[0-9]", row["text"]) and not kept_line(row["text"], cfg)
+                    and not any(other is not row and abs(row["y"]-other["y"]) < row["size"]*1.6
+                                and other["x"]-20 < row["x"] < other["right"]+20 for other in rows)):
+                specks[round(row["x"]/20), round(row["y"]/16)].append((p,row))
     candidates = defaultdict(lambda: defaultdict(list))
     for p in checked(sorted(pages)):
         page = doc[p - 1]
@@ -1101,6 +1471,11 @@ def running_margins(doc, pages, cfg):
                 else outer["y"] < height * 0.81
             ):
                 continue
+            # A repeated page note still belongs to the footnote option.
+            # Keep it out of the running-footer pass even when cleanup is off.
+            if edge == "bottom" and size < .89 * inner["size"] and footnote_rows(
+                    page, lines, set(), {**cfg, "remove_footnotes": True}):
+                continue
             # Include separate OCR folios that were already filtered out of the text.
             hidden_folios = [
                 line
@@ -1110,6 +1485,11 @@ def running_margins(doc, pages, cfg):
                 and re.fullmatch(r"\d+", line["text"])
             ]
             for line in row:
+                if kept_line(line["text"], cfg) or notice(line["text"], margin=True) or DATE_LINE.fullmatch(line["text"].strip()):
+                    continue
+                if (gap >= size and size < inner["size"] * .95
+                        and (outer["y"] < height * .105 or outer["y"] > height * .89)):
+                    paired.add(id(line))
                 text = unicodedata.normalize("NFKC", line["text"]).strip()
                 label = re.sub(
                     r"^\d{1,4}(?:[\s|·:：–—-]+|(?=[\u3400-\u9fff]))"
@@ -1119,7 +1499,8 @@ def running_margins(doc, pages, cfg):
                 )
                 if label.casefold() in {"chapter", "part", "section", "volume", "book"}:
                     label = text
-                label = re.sub(r"^[ivxlcdm]+\s+|\s+[ivxlcdm]+$", "", label, flags=re.I)
+                if not re.fullmatch(r"(?:chapter|part|section|volume|book)\s+[ivxlcdm]+", label, re.I):
+                    label = re.sub(r"^[ivxlcdm]+\s+|\s+[ivxlcdm]+$", "", label, flags=re.I)
                 label = normalize(label).casefold()
                 if 2 <= len(label) <= 100 and any(char.isalpha() for char in label):
                     candidates[edge, label][p].append(
@@ -1127,6 +1508,10 @@ def running_margins(doc, pages, cfg):
                     )
 
     removed = defaultdict(dict)
+    for samples in specks.values():
+        if len({p for p,_ in samples}) >= 3 and len({row["text"] for _,row in samples}) >= 2:
+            for p,row in samples:
+                removed[p][row["x"],row["y"],row["text"]] = line_rect(row)
     for matches in candidates.values():
         for p, candidates_on_page in matches.items():
             for line, y, row in candidates_on_page:
@@ -1140,7 +1525,7 @@ def running_margins(doc, pages, cfg):
                     for other in range(p - 8, p + 9)
                     if other != p
                 )
-                if neighbors < 2:
+                if neighbors < 2 and not (neighbors == 1 and id(line) in paired):
                     continue
                 for item in row:
                     if item is line or re.fullmatch(r"[\s\d|·:：–—-]+", item["text"]):
@@ -1390,6 +1775,16 @@ def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
                 h["page"] = destination
             elif len(hits[key]) > 1:
                 warnings.append(f"Ambiguous printed heading for bookmark on page {group[0]['page']}; kept original target.")
+    # A duplicated destination in the source outline would consume the same
+    # printed line twice. Retain distinct pages even when the names repeat.
+    seen_targets = set()
+    unique = []
+    for h in headings:
+        target = h["page"], normalize(h["title"]).casefold()
+        if target not in seen_targets:
+            unique.append(h)
+            seen_targets.add(target)
+    headings[:] = unique
     # Merge a title-only divider followed by the same heading over prose.
     for left,right in zip(headings, headings[1:]):
         n = left["page"]
@@ -1447,6 +1842,11 @@ def spelled_chapters(doc, cfg, pages):
                          for i in range(10)]
     chapters = {heading_key("Chapter " + word): (n, "Chapter " + word)
                 for n, word in enumerate(words, 1)}
+    for n in range(1, 100):
+        tens, ones = divmod(n, 10)
+        roman = (("", "X", "XX", "XXX", "XL", "L", "LX", "LXX", "LXXX", "XC")[tens]
+                 + ("", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX")[ones])
+        chapters[heading_key("Chapter " + roman)] = n, "Chapter " + roman
     labels = {heading_key(t): t for t in ("Contents", "Prologue", "Introduction", "Epilogue",
               "Afterword", "Acknowledgments", "Acknowledgements", "Notes", "Selected Bibliography",
               "Bibliography", "Index", "Photographic Credits")}
@@ -1500,24 +1900,124 @@ def spelled_chapters(doc, cfg, pages):
     return found
 
 
+def numbered_outline(doc, cfg, pages, bookmarks, warnings):
+    """Replace a scanner's page index only with corroborated printed headings."""
+    numbered = {int(label.strip()): p for _, label, p in bookmarks
+                if re.fullmatch(r"\s*[0-9]{1,5}\s*", label)}
+    if len(numbered) < max(12, len(bookmarks) * .7):
+        return None
+    offset, count = Counter(p - n for n, p in numbered.items()).most_common(1)[0]
+    if count < .9 * len(numbered):
+        return None
+    entry = re.compile(r"^(第[一二三四五六七八九十百零〇两\d]+([编編篇章節节]))(.{1,48}?)$")
+    parts, hits, missing = [], [], []
+    last = 0
+    for n in sorted(pages)[:40]:
+        # Edge folios stripped from prose may be genuine contents destinations.
+        raw = cfg.get("_ocr_lines", {}).get(n)
+        rows = sorted(raw if raw else page_lines(doc[n-1], cfg), key=lambda r: r["y"])
+        groups = []
+        for row in rows:
+            if not groups or row["y"] - groups[-1][0]["y"] > row["size"] * .55:
+                groups.append([])
+            groups[-1].append(row)
+        for group in groups:
+            line = "".join(r["text"] for r in sorted(group, key=lambda r: r["x"]))
+            line = re.sub(r"\s+", "", line)
+            m = entry.fullmatch(re.sub(r"[.…·⋯•。]{2,}", "…", line))
+            if not m:
+                continue
+            prefix, kind, tail = m.groups()
+            if kind in "编編篇":
+                if len(tail) <= 24 and not re.search(r"[。；，…]", tail):
+                    parts.append((len(hits), prefix + " " + tail))
+                continue
+            end = re.fullmatch(r"(.+?)[.…·⋯•。]+(\d{1,5})", tail)
+            if not end:
+                continue
+            p = numbered.get(int(end[2]))
+            if not p or p not in pages or p <= n or p < last:
+                continue
+            title = prefix + " " + end[1]
+            body = page_lines(doc[p-1], cfg)
+            if not heading_match(body, title) and "別" in title and heading_match(body, title.replace("別", "别")):
+                title = title.replace("別", "别")
+            if not heading_match(body, title):
+                missing.append(p)
+                continue
+            hits.append(dict(title=title, page=p, level=1 if kind == "章" else 2))
+            last = p
+    if sum(h["level"] == 1 for h in hits) < 2:
+        # An exact page-number sequence is a scanner index, even when the
+        # selected excerpt starts in the middle of a chapter.
+        cfg["_omit_page_numbers"] = {p for number, p in numbered.items() if p - number == offset}
+        return None
+    outline = [dict(title=label.strip(), page=p, level=1) for _, label, p in bookmarks
+               if p in pages and p < hits[0]["page"] and not FRONT.match(label.strip())
+               and not label.strip().isdigit() and heading_match(page_lines(doc[p-1], cfg), label)]
+    for p in sorted(pages):
+        if p >= hits[0]["page"]:
+            break
+        front = page_lines(doc[p-1], cfg)
+        if front and re.fullmatch(r"(?:第[一二三四五六七八九十\d]+版)?前言|作者简介|内容简介", normalize(front[0]["text"])):
+            if not any(h["page"] == p for h in outline):
+                outline.append(dict(title=front[0]["text"], level=1, page=p))
+    outline.sort(key=lambda h: h["page"])
+    cfg["_verified_running_titles"] = {heading_key(h["title"]) for h in hits if h["level"] == 1}
+    if cfg.get("title"):
+        cfg["_verified_running_titles"].add(heading_key(cfg["title"]))
+    divisions = dict(parts)
+    depth = 0
+    for i, hit in enumerate(hits):
+        if i in divisions and hit["level"] == 1:
+            target = next((p for p in (hit["page"]-2, hit["page"]-1)
+                           if p in pages and p >= min(numbered.values()) and heading_match(page_lines(doc[p-1], cfg), divisions[i])), hit["page"])
+            outline.append(dict(title=divisions[i], page=target, level=1, group=True))
+            depth = 1
+        hit["level"] += depth
+        outline.append(hit)
+    if missing:
+        warnings.append(f"Unconfirmed printed contents entries on PDF pages {sorted(set(missing))}. Check these links.")
+    cfg["_heading_source"] = "matched_printed_contents"
+    return outline
+
+
 def find_headings(doc, cfg, pages, warnings):
     if cfg.get("azw3_text_compression", "palmdoc") not in {"palmdoc", "compact"}:
         raise ValueError("azw3_text_compression must be palmdoc or compact")
     language = cfg.get("ocr_language", "en-US").lower()
     english = language.split("-")[0] != "zh"
     divider_pages, repairs = set(), []
+    infer_titles = False
     if "chapters" in cfg:
         headings = [dict(c) for c in cfg["chapters"]]
     else:
         bookmarks = doc.get_toc()
+        if not english and (printed := numbered_outline(doc, cfg, pages, bookmarks, warnings)):
+            return printed, set(), []
+        if numbered_pages := cfg.pop("_omit_page_numbers", set()):
+            bookmarks = [(l, s, p) for l, s, p in bookmarks
+                         if p not in numbered_pages or not s.strip().isdigit()]
         bookmark_pages = sorted({p for _, _, p in bookmarks})
-        headings = [
-            dict(level=l, title=t.strip(), page=p)
-            for l, t, p in bookmarks
-            if p in pages and (not FRONT.match(t.strip()) or
-                (re.fullmatch(r"目\s*[录錄]", t.strip()) and
-                 heading_match(page_lines(doc[p-1], cfg), t, True)))
-        ]
+        headings = []
+        # If the PDF nests chapters under a discarded Contents bookmark,
+        # promote its children instead of grouping them under the dedication.
+        parents = []
+        for level, title, p in bookmarks:
+            while parents and parents[-1][0] >= level:
+                parents.pop()
+            keep = p in pages and (not FRONT.match(title.strip()) or
+                (re.fullmatch(r"目\s*[录錄]", title.strip()) and
+                 heading_match(page_lines(doc[p-1], cfg), title, True)))
+            if keep:
+                headings.append(dict(level=1 + sum(bool(visible) for _, visible in parents),
+                                     title=title.strip(), page=p))
+            parents.append((level, bool(keep)))
+        if not english and (not headings or all(normalize(h["title"]) in {
+                "目录", "目錄", "封面", "扉页", "版权", "正文"} for h in headings)):
+            recovered = book_outline.recover(doc, cfg, pages, page_lines, heading_key, warnings)
+            if recovered:
+                return recovered, set(), []
         if not headings:
             if english and (inferred := spelled_chapters(doc, cfg, pages)):
                 if cfg.get("_chapter_gaps"):
@@ -1560,16 +2060,16 @@ def find_headings(doc, cfg, pages, warnings):
             and (cfg.get("_two_column_document") or cfg.get("_ocr_lines"))
         ):
             first = min(pages)
-            headings.append(dict(level=1, title="正文", page=first))
+            headings.append(dict(level=1, title="正文", page=first, synthetic=True))
             warnings.append(
-                "No PDF bookmarks; verify the article headings or supply a chapters list."
+                "No PDF bookmarks; compare the article headings with the PDF."
                 if cfg.get("_two_column_document")
-                else "No PDF bookmarks; verify the OCR headings or supply a chapters list."
+                else "No PDF bookmarks; compare the recognized headings with the PDF."
             )
-        if not headings:
-            warnings.append(
-                "No usable bookmarks: headings inferred from printed chapter titles. Inspect and set chapters if needed."
-            )
+        infer_titles = not headings
+        # Printed contents can repeat every part title at display size.
+        # Never add those as destinations when the outline has the real part.
+        bookmark_keys = {heading_key(h["title"]) for h in headings}
         for p in sorted(pages - divider_pages):
             if p in cfg.get("_duplicate_lines", {}):
                 continue
@@ -1638,6 +2138,10 @@ def find_headings(doc, cfg, pages, warnings):
                     for h in headings
                 ):
                     continue
+                if (heading_key(text) in bookmark_keys
+                        or re.search(r"(?:[.…·⋯]{2,}|[/／])\s*\d*\s*$", text)
+                        or (gutter is not None and len(heading_key(text)) < 4)):
+                    continue
                 # Printed chapter headings should be prominent, not ordinary numbered prose.
                 if gutter is None:
                     body = body_size[0][0] if body_size else 12
@@ -1648,8 +2152,11 @@ def find_headings(doc, cfg, pages, warnings):
                 headings.append(dict(level=level, title=text, page=p))
     headings = [h for h in headings if h["page"] in pages]
     if not headings and pages and not cfg.get("chapters"):
+        cfg["_heading_source"] = "fallback"
         label = "Main text" if english else "正文"
-        headings.append(dict(level=1, title=label, page=min(pages)))
+        headings.append(dict(level=1, title=label, page=min(pages), synthetic=True))
+    elif headings and infer_titles:
+        warnings.append("Check the contents links inferred from printed headings.")
     if not headings:
         raise ValueError(
             "No chapters found. Supply a chapters list in --config; run inspect first."
@@ -1704,6 +2211,40 @@ def original_cover(page):
                 return image.convert("RGB")
     except (ValueError, OSError, RuntimeError):
         return None
+
+
+def native_ink_matrix(page):
+    """Keep a bilevel scan on its pixel grid so resampling cannot add gray edges."""
+    if page.rotation:
+        return None
+    try:
+        info = page.get_image_info()
+        if len(info) != 1:
+            return None
+        im = info[0]
+        if (im["bpc"] != 1 or im["colorspace"] != 1 or im.get("has-mask")
+                or im["width"] * im["height"] > 16000000
+                or any(abs(x-y) > .01 for x,y in zip(im["transform"],
+                    (page.rect.width, 0, 0, page.rect.height, 0, 0)))):
+            return None
+        sx, sy = im["width"]/page.rect.width, im["height"]/page.rect.height
+        if .5 <= min(sx, sy) and max(sx, sy) <= 6 and abs(sx/sy-1) < .02:
+            return fitz.Matrix(sx, sy)
+    except (ValueError, KeyError, RuntimeError, fitz.mupdf.FzErrorBase):
+        pass
+    return None
+
+
+def ink_png(pix):
+    # Rendering through MuPDF retains masks and overlays. Never threshold
+    # genuine gray or colored pixels, even on a monochrome background.
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    colors = image.getcolors(2)
+    if not colors or any(rgb not in ((0, 0, 0), (255, 255, 255)) for _, rgb in colors):
+        return None
+    buf = io.BytesIO()
+    image.convert("1", dither=Image.Dither.NONE).save(buf, "PNG", optimize=True, dpi=(96, 96))
+    return buf.getvalue()
 
 
 def compress_image(image):
@@ -1783,13 +2324,21 @@ def write_pdf_epub(src, output, cfg):
         report["warnings"].append("PDF cleanup skipped. Used the original. " + info["reason"])
     elif info["retained_pages"]:
         report["warnings"].append(f"Kept original pages after PDF cleanup checks: {info['retained_pages']}")
+    if info.get("not_found"):
+        report["warnings"].append("A mark you ticked was not found during conversion, so it was not removed.")
+    if info.get("copy_failed"):
+        report["warnings"].append("The cleaned PDF could not be saved. Check free space and folder permissions.")
+    elif (cfg.get("save_cleaned_pdf") and info["status"] == "unchanged"
+          and (cfg.get("preview_marks") or cfg.get("remove_marks"))):
+        report["warnings"].append("No cleaned PDF was saved because no marks could be removed.")
     return report
 
 
 def _write_pdf_epub(src, working, output, cfg):
     cfg = dict(cfg)
-    if "ocr_language" not in cfg:
-        cfg["ocr_language"] = detect_book_language(working, cfg.get("ocr_engine", "auto"), cfg.get("clean_ocr_background", True))
+    automatic_language = "ocr_language" not in cfg
+    if automatic_language:
+        cfg["ocr_language"] = detect_book_language(working, cfg.get("ocr_engine", "auto"), cfg.get("clean_ocr_background", True), config=cfg)
     ocr_language = cfg["ocr_language"]
     english = ocr_language.lower().split("-")[0] != "zh"
     traditional = ocr_language.lower() == "zh-tw"
@@ -1807,13 +2356,16 @@ def _write_pdf_epub(src, working, output, cfg):
     pending_pages = set()
     source_page_records = {}
     bibliography = False
+    endnotes = False
+    plain_tags = set()
+    kept_hyphens = set()
 
     def flush():
         nonlocal pending, paragraph_count
         if pending.strip() and current is not None:
             page_attr = ' '.join(map(str, sorted(pending_pages)))
             style = ' class="noindent reference"' if pending_pages & index_pages else ''
-            current["body"].append(f'<p{style} data-source-pages="{page_attr}">' + html.escape(pending.strip()) + "</p>")
+            current["body"].append(f'<p{style} data-source-pages="{page_attr}">' + markup(pending, plain_tags) + "</p>")
             paragraph_count += 1
         pending = ""
         pending_pages.clear()
@@ -1822,9 +2374,11 @@ def _write_pdf_epub(src, working, output, cfg):
             pending_blocks.clear()
 
     def heading(h):
-        nonlocal current, previous, bibliography
+        nonlocal current, previous, bibliography, endnotes
         flush()
-        bibliography = normalize(h["title"]).lower() in BIBLIOGRAPHY
+        section_label = normalize(h["title"]).lower()
+        bibliography = section_label in BIBLIOGRAPHY
+        endnotes = section_label in {"notes", "endnotes", "notesandsources", "notestothetext"}
         if current is None or h.get("level", 1) <= cfg.get("split_level", 1):
             current = {
                 "name": f"s{len(sections):03}.xhtml",
@@ -1859,26 +2413,45 @@ def _write_pdf_epub(src, working, output, cfg):
         ocr_start_page = cfg.get("ocr_start_page", start_page)
         if not int_in_range(ocr_start_page, len(doc)):
             raise ValueError("OCR start page must be within the physical PDF page range.")
+        eligible = sorted(p for p in pages if p >= ocr_start_page)
+        requested_engine = cfg.get("ocr_engine", "auto")
+        if cfg.get("ocr") != "off" and eligible:
+            cfg["ocr_engine"] = preferred_engine(doc, cfg.get("ocr_engine", "auto"), pages=eligible)
         blank_scan_pages = []
         if cfg.get("skip_blank_pages", True):
-            blank_scan_pages = [p for p in sorted(pages)
-                if ocr_candidate(doc[p - 1]) and confident_blank_scan(doc[p - 1])]
+            for p in checked(sorted(pages)):
+                try:
+                    if ocr_candidate(doc[p - 1]) and confident_blank_scan(doc[p - 1]):
+                        blank_scan_pages.append(p)
+                except (RuntimeError, ValueError, ArithmeticError, fitz.mupdf.FzErrorBase):
+                    warnings.append(f"Blank-page check failed on PDF page {p}. Kept the page.")
             pages -= set(blank_scan_pages)
         if not pages:
             raise ValueError("The selected range contains only confidently blank scanned pages.")
-        # A single image cover followed by digital text already has a dedicated
+        # An explicit cover or image followed by digital text already has a dedicated
         # spine item. Avoid generating a second page of spurious OCR.
         cover_only = False
+        explicit_cover = any(n == 1 and re.fullmatch(r"封面|cover(?: page)?", t.strip(), re.I)
+                             for _, t, n in doc.get_toc())
+        # A tiny overlay in the lower corner is common on otherwise complete
+        # covers. The dedicated cover still renders the original full page.
+        cover_images = doc[0].get_image_info() if start_page == 1 else []
+        rect = doc[0].rect
+        lone_cover = (sum(scan_background(doc[0], im) for im in cover_images) == 1
+                      and all(scan_background(doc[0], im) or (
+                          fitz.Rect(im["bbox"]).y0 >= rect.y0 + rect.height * .9
+                          and fitz.Rect(im["bbox"]).get_area() <= rect.get_area() * .012)
+                          for im in cover_images))
         if (start_page == 1 and 1 in pages and len(pages) > 1 and cfg.get("ocr", "auto") == "auto"
                 and not cfg.get("keep_full_page_scans") and "chapters" not in cfg
                 and not any(not margin_download(row, doc[0], cfg) for row in pdf_lines(doc[0]))
-                and len(doc[0].get_image_info()) == 1
-                and scan_background(doc[0], doc[0].get_image_info()[0])
+                and (explicit_cover or lone_cover)
+                and any(scan_background(doc[0], im) for im in cover_images)
                 and (any(re.fullmatch(r"封面|cover(?: page)?", t.strip(), re.I) is None
                          for l,t,n in doc.get_toc() if n > 1)
                      or any(re.search(r"(?im)^contents\s*$", doc[n-1].get_text()) for n in sorted(pages)[1:16]))
                 and not any(n == 1 and not FRONT.match(t.strip()) for l,t,n in doc.get_toc())
-                and sum(len(doc[n-1].get_text().strip()) > 80 for n in sorted(pages)[1:8]) >= 2):
+                and (explicit_cover or sum(len(doc[n-1].get_text().strip()) > 80 for n in sorted(pages)[1:8]) >= 2)):
             pages.remove(1)
             cover_only = True
         plates = set()
@@ -1910,24 +2483,76 @@ def _write_pdf_epub(src, working, output, cfg):
             scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and p not in plates and (
                 ocr_candidate(doc[p - 1]) or cfg.get("ocr") == "force" and any(
                     scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info()))]
-        ocr_stats = {}
+        ocr_stats = {"auto_fallback": requested_engine == "auto"}
         ocr_options = dict(clean_background=cfg.get("clean_ocr_background", True),
                            engine=cfg.get("ocr_engine", "auto"), stats=ocr_stats)
         try:
             ocr_lines = local_ocr(doc, scan_pages, ocr_language, **ocr_options)
-        except OcrLanguageUnavailable:
-            if not traditional:
+        except OcrFailed:
+            if pages <= set(scan_pages):
                 raise
-            ocr_lines = local_ocr(doc, scan_pages, "zh-Hans-CN", **ocr_options)
-            warnings.append(
-                "Traditional Chinese Windows OCR is unavailable. Used the installed Chinese recognizer offline. Review Traditional character recognition."
-            )
+            # The rest of the book is readable. Keep the scanned pages as pictures.
+            ocr_lines = {}
+            warnings.append(f"Text recognition stopped working. Kept scanned pages as images: {scan_pages}")
+        except OcrLanguageUnavailable:
+            if automatic_language and ocr_language in {"ru", "uk", "el", "ko"}:
+                # The printed text is usable. Only its scanned pages stay as pictures.
+                ocr_lines = {}
+                warnings.append(f"No text recognition is installed for this language. Kept scanned pages as images: {scan_pages}")
+            elif not traditional:
+                raise
+            else:
+                ocr_lines = local_ocr(doc, scan_pages, "zh-Hans-CN", **ocr_options)
+                warnings.append(
+                    "Traditional Chinese Windows OCR is unavailable. Used the installed Chinese recognizer offline. Review Traditional character recognition."
+                )
+        for issue, message in (("raster_retries", "Retried scan rendering at lower resolution"),
+                               ("paddle_failed", "PaddleOCR returned incomplete data"),
+                               ("windows_failed", "Windows OCR returned incomplete data"),
+                               ("raster_failed", "Unable to prepare OCR input")):
+            if affected := ocr_stats.get(issue):
+                warnings.append(f"{message} on PDF pages: {sorted(set(affected))}")
+        if affected := ocr_stats.get("word_positions_skipped"):
+            warnings.append(f"Some OCR word positions were unavailable on PDF pages: {sorted(affected)}. "
+                            "Check the text around figures and tables.")
+        if affected := ocr_stats.get("lines_skipped"):
+            warnings.append(f"Left out recognized lines without a usable position on PDF pages: {sorted(affected)}. "
+                            "Compare these pages with the scan.")
         if ocr_stats.get("paddle_unavailable"):
             warnings.append("PaddleOCR unavailable. Used Windows OCR for remaining scanned pages.")
         if ocr_stats.get("uncertain", 0) > ocr_stats.get("retried", 0):
             warnings.append("Medium could not retry some regions. Kept Small readings for review.")
         if ocr_stats.get("windows_unavailable"):
             warnings.append("Windows OCR unavailable. Kept recognized pages and retained unrecognized scans as images where possible.")
+        if reconciled := scan_proof.resolve_lines(ocr_lines):
+            ocr_stats["consensus_lines_by_page"] = reconciled
+        if prose_edits := scan_proof.repeated_prose_fixes(ocr_lines):
+            ocr_stats["repeated_prose_fixes"] = prose_edits
+        changes = {}
+        for number, rows in ocr_lines.items():
+            for i, row in enumerate(rows):
+                following = rows[i+1]["text"] if i+1 < len(rows) else ""
+                corrected = repair_scan_text(row["text"], following)
+                if corrected != row["text"]:
+                    row["text"] = corrected
+                    changes[number] = changes.get(number, 0) + 1
+        if changes:
+            ocr_stats["repaired_lines_by_page"] = changes
+        repaired = {}
+        suspect = scan_proof.doubtful_wraps(ocr_lines, repairs=repaired)
+        if repaired:
+            ocr_stats["repaired_line_breaks"] = repaired
+        if suspect:
+            ocr_stats["check_line_breaks"] = suspect
+            warnings.append(f"Check OCR at line breaks on PDF pages {sorted(suspect)[:20]}. "
+                            "The wording differs from a repeated phrase. Kept the recognized text.")
+        if "reviewed_ocr" in cfg:
+            with open(src, "rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            replay = scan_proof.reviewed_lines(ocr_lines, cfg["reviewed_ocr"], digest)
+            ocr_stats["reviewed_ocr"] = replay
+            if replay["skipped_pages"]:
+                warnings.append(f"Skipped unmatched or ambiguous reviewed OCR lines on PDF pages {replay['skipped_pages']}.")
         ocr_folios = ocr_folio_boxes(doc, sorted(pages), ocr_lines)
         scan_page_set = set(scan_pages)
         cleaned_images = set()
@@ -1936,6 +2561,18 @@ def _write_pdf_epub(src, working, output, cfg):
             p: [] for p in pages
             if p < ocr_start_page or p in layout_image_pages - layout_text_candidates
         })
+        cfg["_removed_notices"] = {}
+        cfg["_removed_notice_text"] = {}
+        for key in ("_repeated_notices", "_book_words"):
+            cfg.pop(key, None)  # Recognized text is now available as well.
+        cfg["_plain_pages"] = {p for p in pages if any(
+            scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info())}
+        if speakers := scan_proof.speaker_labels(doc, pages, cfg):
+            cfg["_speakers"] = speakers
+            ocr_stats["speaker_variants"] = len(speakers)
+        cfg["_edge_lines"], omitted_edges = edge_text(
+            doc, pages - plates, cfg,
+            lambda line, page: margin_download(line, page, cfg) or FOLIO.fullmatch(line["text"]))
         ocr_artwork_pages = set()
         keep_full_page_scans = cfg.get("keep_full_page_scans", False)
         mode = cfg.get("columns", "auto")
@@ -1947,6 +2584,27 @@ def _write_pdf_epub(src, working, output, cfg):
                 for p in sorted(pages)
             )
         cfg["_folio_keys"] = recurring_folios(doc, pages, cfg)
+        # On short selections an alternating running title may occur only once.
+        # Require a small outer-corner title and an unindented continuation.
+        named_pages = {n for _, label, n in doc.get_toc() if not label.strip().isdigit()}
+        named_pages.update(h["page"] for h in cfg.get("chapters", ()))
+        for n in sorted(pages & ocr_lines.keys()):
+            if n in named_pages or n - 1 not in pages or not ocr_language.startswith("zh"):
+                continue
+            page = doc[n - 1]
+            rows = sorted(page_lines(page, cfg), key=lambda r: r["y"])
+            if len(rows) < 8:
+                continue
+            title, first = rows[:2]
+            if (title["y"] < .065 * page.rect.height and title["x"] > .5 * page.rect.width
+                    and title["size"] <= 1.18 * median(r["size"] for r in rows[1:])
+                    and first["y"] - title["bottom"] > title["size"]
+                    and first["x"] < .2 * page.rect.width
+                    and first["x"] <= min(r["x"] for r in rows[1:7]) + first["size"] * .6
+                    and re.match(r"^[\u3400-\u9fff]{1,3}[，。；、]", first["text"])
+                    and re.fullmatch(r"第[一二三四五六七八九十百零〇两\d]+章[\u3400-\u9fff]{2,24}", normalize(title["text"]))
+                    and not kept_line(title["text"], cfg)):
+                cfg["_folio_keys"].setdefault(n, set()).add((title["x"], title["y"], title["text"]))
         running = running_margins(doc, pages, cfg)
         cfg["_running_keys"] = {p: set(items) for p, items in running.items()}
         headings, divider_pages, bookmark_repairs = find_headings(
@@ -1954,9 +2612,18 @@ def _write_pdf_epub(src, working, output, cfg):
         )
         # Words seen in the book decide whether a line-end hyphen is a break
         # inside one word or part of a compound such as "twenty-five".
-        vocabulary = book_vocabulary(
-            line["text"] for p in sorted(pages) for line in page_lines(doc[p - 1], cfg)
-        ) if english else None
+        printed = [line["text"] for p in sorted(pages) for line in page_lines(doc[p - 1], cfg)] if english else []
+        vocabulary = book_vocabulary(printed) if english else None
+        imprints = imprint_spellings(printed) if english else {}
+        if automatic_language and ocr_language == "en-US":
+            language = latin_language("\n".join(printed)) or language
+            if language == "en":
+                language = ocr_language
+        # When most of the book is bold or italic, that is its ordinary type.
+        letters = sum(map(len, printed))
+        for tag in ("em", "strong"):
+            if sum(b - a for text in printed for a, b, t, _ in getattr(text, "marks", ()) if t == tag) > letters / 2:
+                plain_tags.add(tag)
         headings_by_page = defaultdict(list)
         for h in headings:
             headings_by_page[h["page"]].append(h)
@@ -1972,6 +2639,7 @@ def _write_pdf_epub(src, working, output, cfg):
                 scan_background(page, image) for image in page.get_image_info()
             )
 
+        skipped_opening_pages = []
         pages -= {
             p for p in divider_pages if not keep_sparse_scan(p, page_lines(doc[p - 1], cfg))
         }
@@ -1982,7 +2650,8 @@ def _write_pdf_epub(src, working, output, cfg):
                 opening = page_lines(doc[p - 1], cfg)
                 if keep_sparse_scan(p, opening):
                     continue
-                if opening and FRONT.match(opening[0]["text"]) and len(opening) == 1:
+                letters = sum(char.isalnum() for row in opening for char in row["text"])
+                if len(opening) == 1 and FRONT.match(opening[0]["text"]) and letters <= 20:
                     pages.remove(p)
                     continue
                 if found_front_matter:
@@ -1993,14 +2662,23 @@ def _write_pdf_epub(src, working, output, cfg):
                         opening[0]["text"],
                         re.IGNORECASE,
                     )
-                    or sum(char.isalnum() for row in opening for char in row["text"])
-                    >= 25
+                    or letters >= 25
                 ):
                     found_front_matter = True
-                else:
+                elif p == start_page:
+                    pages.remove(p)  # The cover already shows this page.
+                elif not opening and not (retain_images and doc[p - 1].get_image_info()):
+                    if doc[p - 1].get_drawings():
+                        skipped_opening_pages.append(p)
                     pages.remove(p)
         unreadable_scans = sorted((pages & set(scan_pages)) - ocr_lines.keys())
-        if unreadable_scans:
+        no_scan_text = bool(unreadable_scans) and not (pages & ocr_lines.keys()) and all(
+            p in scan_page_set or not doc[p - 1].get_text().strip() for p in pages
+        )
+        if no_scan_text:
+            warnings.append(f"No searchable text was recognized on scanned PDF pages: {unreadable_scans}. "
+                            "Check the images and OCR language before copying.")
+        elif unreadable_scans:
             warnings.append(
                 f"Local OCR found insufficient text on PDF pages: {unreadable_scans}"
             )
@@ -2027,16 +2705,23 @@ def _write_pdf_epub(src, working, output, cfg):
                 ) < 2:
                     continue
                 retained = []
-                artwork = scanned_artwork(page, ocr_lines.get(p))
-                for box in artwork:
-                    kind = scan_margin_artifact(page.rect, box, lines, artwork)
-                    if kind:
-                        discarded_crops[kind].add(p)
-                    else:
-                        retained.append(box)
-                illustrations = scan_illustrations(
-                    page, lines, retained, column_gutter(lines, page.rect, mode)
-                )
+                try:
+                    artwork = scanned_artwork(page, ocr_lines.get(p))
+                    for box in artwork:
+                        if book_outline.restored_glyph(box, lines, headings_by_page[p]):
+                            discarded_crops["restored_heading"].add(p)
+                            continue
+                        kind = scan_margin_artifact(page.rect, box, lines, artwork)
+                        if kind:
+                            discarded_crops[kind].add(p)
+                        else:
+                            retained.append(box)
+                    illustrations = scan_illustrations(
+                        page, lines, retained, next(iter(gutters(column_gutter(lines, page.rect, mode))), None)
+                    )
+                except (RuntimeError, ValueError, ArithmeticError, fitz.mupdf.FzErrorBase):
+                    warnings.append(f"Could not crop PDF page {p}. Kept the original scan.")
+                    continue
                 # An uncertain numbered crop must not replace the complete original.
                 if p not in explicit_pages and any(
                     caption_kind(line["text"])
@@ -2060,10 +2745,10 @@ def _write_pdf_epub(src, working, output, cfg):
                 prepared_scan_crops[p] = retained
                 for box in retained:
                     nearby = nearby_crop_text(page.rect, box, lines)
-                    if nearby:
+                    if nearby and p >= ocr_start_page:
                         candidates.append((p, box, nearby))
             duplicates = (
-                duplicate_scan_crops(doc, candidates, ocr_language, cfg.get("ocr_engine", "auto"))
+                duplicate_scan_crops(doc, candidates, ocr_language, cfg.get("ocr_engine", "auto"), warnings)
                 if cfg.get("ocr", "auto") != "off"
                 else set()
             )
@@ -2074,12 +2759,14 @@ def _write_pdf_epub(src, working, output, cfg):
         empty_pages, image_only_pages = [], []
         two_column_pages, artwork_pages, text_table_pages = [], [], []
         skipped_scan_pages, skipped_embedded_text_scan_pages = set(), []
-        omitted_note_icons = 0
+        omitted_note_icons = removed_footnote_lines = 0
+        removed_footnotes = {}
         for p in checked(sorted(pages)):
             page = doc[p - 1]
             lines = prepared_lines.pop(p) if p in prepared_lines else page_lines(page, cfg)
             if p in layout_image_pages or p in plates:
                 lines = []
+            add_links(page, lines)
             font_codes += sum(line.get("pdf_font_codes_repaired", 0) for line in lines)
             source_lines = [
                 dict({key: row[key] for key in ('x', 'y', 'right', 'bottom') if key in row},
@@ -2113,13 +2800,18 @@ def _write_pdf_epub(src, working, output, cfg):
                 if p not in ocr_lines:
                     skipped_embedded_text_scan_pages.append(p)
                 lines = [line for line in lines if readable_scan_line(line["text"])]
+            if (cfg.get("_heading_source") == "matched_printed_contents" and len(lines) >= 4
+                    and lines[-1]["text"].isdigit() and lines[-1]["right"] < page.rect.width*.05
+                    and lines[-1]["y"] - lines[-2]["bottom"] > .2*page.rect.height
+                    and sum("…" in r["text"] for r in lines[:-1]) >= 3):
+                lines = lines[:-1]
             scan_typography = any(scan_background(page, image) for image in (images or page.get_image_info()))
             events = [(l.get("order_y", l["y"]), "line", l, l["x"], l["right"]) for l in lines]
             consumed = set()
 
             image_folios = None
 
-            def add_artwork(rect, asset, image=None, cells=None, scanned_caption=None):
+            def add_artwork(rect, asset, image=None, cells=None, scanned_caption=None, *, credit_groups=()):
                 nonlocal image_folios
                 if image_folios is None:
                     image_folios = (
@@ -2137,7 +2829,8 @@ def _write_pdf_epub(src, working, output, cfg):
                     image = None
                 if cells is None and asset not in assets:
                     if image is None:
-                        matrix = fitz.Matrix(2.5, 2.5)
+                        native = native_ink_matrix(page) if p in scan_page_set else None
+                        matrix = native or fitz.Matrix(2.5, 2.5)
                         # Extraction coordinates precede page rotation. Rendering
                         # clips and masks must be transformed into display space.
                         clip = (rect * page.rotation_matrix) & page.rect
@@ -2151,7 +2844,11 @@ def _write_pdf_epub(src, working, output, cfg):
                             )
                         if any(rect.intersects(box) for box in image_folios):
                             cleaned_images.add(p)
-                        payload = pix.tobytes("png")
+                        payload = ink_png(pix) if native else None
+                        if payload:
+                            ocr_stats["native_ink_crops"] = ocr_stats.get("native_ink_crops", 0) + 1
+                        else:
+                            payload = pix.tobytes("png")
                         if layout_rotations.get(p) == 90 and scan_sized_region(page, rect):
                             from io import BytesIO
                             with Image.open(BytesIO(payload)) as original:
@@ -2160,7 +2857,14 @@ def _write_pdf_epub(src, working, output, cfg):
                                 rotated.save(stream, 'PNG', dpi=original.info.get('dpi', (96, 96)))
                                 payload = stream.getvalue()
                         image = {"ext": "png", "image": payload}
-                    extension, data = compress_image(image)
+                    try:
+                        extension, data = compress_image(image)
+                    except (ValueError, RuntimeError, OSError, fitz.mupdf.FzErrorBase):
+                        # Render the occurrence in context instead of losing an illustration.
+                        clip = (rect * page.rotation_matrix) & page.rect
+                        data = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=clip, alpha=False).tobytes("png")
+                        extension = "png"
+                        warnings.append(f"Could not compress artwork on PDF page {p}. Used a rendered PNG.")
                     assets[asset] = (f"img{len(assets):04}.{extension}", data)
                 text = ""
                 notes = []
@@ -2168,29 +2872,36 @@ def _write_pdf_epub(src, working, output, cfg):
                     # Caption and credits are already visible in this complete scan crop.
                     kind, value = "structured-image", (asset, scanned_caption, "", notes)
                 else:
+                    consumed.update(id(row) for group in credit_groups for row in group)
                     nearby = [l for l in lines if id(l) not in consumed]
                     caption = artwork_caption(nearby, rect)
                     for line in caption:
-                        text = join_text(text, line["text"], english, vocabulary)
+                        text = join_text(text, line["text"], english, vocabulary, kept_hyphens)
                     consumed.update(id(l) for l in caption)
                     if caption or cells is not None:
                         context = fitz.Rect(rect)
                         for line in caption:
                             context |= line_rect(line)
                         side = column_side(rect.x0, rect.x1, gutter)
+                        edges = gutters(gutter)
                         attached = source_notes(
                             [l for l in nearby if id(l) not in consumed], context,
-                            left=gutter if side == 1 else None,
-                            right=gutter if side == 0 else None,
+                            left=edges[side - 1] if side else None,
+                            right=edges[side] if side is not None and side < len(edges) else None,
                         )
                         consumed.update(id(l) for l in attached)
                         notes = [line["text"] for line in attached]
                     if cells is None:
+                        for group in credit_groups:
+                            credit = group[0]["text"]
+                            for row in group[1:]:
+                                credit = join_text(credit, row["text"], english, vocabulary, kept_hyphens)
+                            notes.append(credit)
                         kind, value = "image", (asset, text, text, notes)
                     else:
                         kind, value = "table", table_markup(cells, text)
                         if notes:
-                            value += ''.join(f'<p class="note">{html.escape(note)}</p>' for note in notes)
+                            value += ''.join(f'<p class="note">{markup(note, plain_tags)}</p>' for note in notes)
                 events.append((rect.y0, kind, value, rect.x0, rect.x1))
 
             if p in plates:
@@ -2217,8 +2928,12 @@ def _write_pdf_epub(src, working, output, cfg):
                 cropped_illustration_pages[p] += 1
             # Crop bounds can include text that was masked during detection.
             # Keep that text searchable in the ebook.
+            if scan_crops and lines:
+                prose_size = median(line["size"] for line in lines)
             for i, rect in enumerate(scan_crops):
-                add_artwork(rect, ("scan-artwork", p, i))
+                credits = picture_credits(rect, [l for l in lines if id(l) not in consumed],
+                                          prose_size) if lines else []
+                add_artwork(rect, ("scan-artwork", p, i), credit_groups=credits)
             regions.extend((rect, None) for rect in scan_crops)
             if any(cells is None for _, cells in regions):
                 artwork_pages.append(p)
@@ -2237,7 +2952,7 @@ def _write_pdf_epub(src, working, output, cfg):
                         (line.get("order_y", line["y"]) - 0.01, "heading", h, line["x"], line["right"])
                     )
                 else:
-                    if p not in layout_image_pages:
+                    if p not in layout_image_pages and not h.get("group") and not h.get("synthetic"):
                         warnings.append(f"Heading not matched on PDF page {p}; inserted at page start: {h['title']}")
                     events.append((-1, "heading", h, page.rect.x0, page.rect.x1))
             if retain_images:
@@ -2323,6 +3038,31 @@ def _write_pdf_epub(src, working, output, cfg):
                     add_artwork(rect, asset, image)
                     if background and p in ocr_lines:
                         ocr_artwork_pages.add(p)
+            note_ids = footnote_rows(page, lines, consumed, {**cfg, "remove_footnotes": True}) if p not in index_pages else set()
+            notes_removed = note_ids if cfg.get("remove_footnotes") else set()
+            if note_ids and not notes_removed:
+                # Emit notes after the paragraph, even when it crosses a page.
+                # OCR may place a detached circled reference just below its text.
+                notes = sorted((r for r in lines if id(r) in note_ids), key=lambda r: r["y"])
+                for marker in notes:
+                    if not re.fullmatch("[①-⑳]", marker["text"]):
+                        continue
+                    match = next((r for r in notes if r["x"] > marker["x"]
+                                  and abs(r["y"] - marker["y"]) < marker["size"] * .6
+                                  and abs(r["x"] - marker["right"]) < marker["size"]), None)
+                    if match:
+                        match["text"] = append(marker["text"], match["text"])
+                        consumed.add(id(marker))
+            if notes_removed:
+                removed_footnote_lines += len(notes_removed)
+                removed_footnotes[p] = [str(r["text"]).strip() for r in sorted(lines, key=lambda r: (r["y"], r["x"]))
+                                        if id(r) in notes_removed]
+                consumed.update(notes_removed)
+                record = source_page_records[str(p)]
+                omitted = {(r["x"], r["y"]) for r in lines if id(r) in notes_removed}
+                record["lines"] = [r for r in record["lines"] if (r["x"], r["y"]) not in omitted]
+                record["text"] = "\n".join(r["text"] for r in record["lines"])
+                lines = [r for r in lines if id(r) not in notes_removed]
             events = [e for e in events if e[1] != "line" or id(e[2]) not in consumed]
             if not lines:
                 textless = (
@@ -2341,7 +3081,7 @@ def _write_pdf_epub(src, working, output, cfg):
             baseline = lefts.most_common(1)[0][0] if lefts else page.rect.width * 0.1
             margins, outer_margins = {}, {}
             if gutter is not None:
-                for side in (0, 1):
+                for side in range(len(gutters(gutter)) + 1):
                     aligned = Counter(
                         round(l["x"] / 2) * 2
                         for l in lines
@@ -2396,7 +3136,7 @@ def _write_pdf_epub(src, working, output, cfg):
                         block = value
                     else:
                         asset, alt, caption, notes = value
-                        caption_lines = [html.escape(s) for s in (caption, *notes) if s]
+                        caption_lines = [markup(s, plain_tags) for s in (caption, *notes) if s]
                         label = f"<figcaption>{'<br/>'.join(caption_lines)}</figcaption>" if caption_lines else ""
                         fallback_alt = 'Original book illustration' if english else '原書插圖' if traditional else '原书插图'
                         block = f'<figure><img src="images/{assets[asset][0]}" alt="{html.escape(alt) or fallback_alt}"/>{label}</figure>'
@@ -2413,12 +3153,14 @@ def _write_pdf_epub(src, working, output, cfg):
                         previous = None
                 else:
                     text = value["text"]
+                    if p <= 12 and text in imprints and not getattr(text, "marks", None):
+                        text = imprints[text]
                     character_count += len(text)
                     markers = value.get("wingdings_markers_replaced", 0)
                     wingdings_markers += markers
-                    if value.get("note"):
+                    if value.get("note") or id(value) in note_ids:
                         pending_blocks.append(
-                            f'<p class="note" data-source-pages="{p}">{html.escape(text)}</p>'
+                            f'<p class="note" data-source-pages="{p}">{markup(text, plain_tags)}</p>'
                         )
                         continue
                     reference_start = (
@@ -2431,6 +3173,12 @@ def _write_pdf_epub(src, working, output, cfg):
                     )
                     gap = value["y"] - previous["bottom"] if same_column else 0
                     left, size = margins.get(side, baseline), value["size"]
+                    if (not english and scan_typography and size > body_size * 1.15
+                            and re.fullmatch(r"(?:[一二三四五六七八九十]+、|[（(][一二三四五六七八九十]+[）)])[^。！？；]{1,35}", text)):
+                        flush()
+                        current["body"].append(f'<p data-source-pages="{p}">{markup(text, plain_tags)}</p>')
+                        previous = None
+                        continue
                     paragraph_gap = max(12, size * 0.95, line_pitches.get(side, 0) * 0.65)
                     aligned_wrap = (
                         same_column
@@ -2440,11 +3188,16 @@ def _write_pdf_epub(src, working, output, cfg):
                     indent = (
                         left + size * (0.55 if english else 1.3) < x0 < left + size * (3.0 if english else 2.8) and not aligned_wrap
                     )
-                    if bibliography and pending and side in outer_margins and x0 > outer_margins[side] + 2:
+                    if (bibliography or endnotes) and pending and side in outer_margins and x0 > outer_margins[side] + 2:
                         indent = False  # Hanging reference continuations belong to the entry.
                     page_break = previous and previous["page"] != p
                     sentence_end = previous and SENTENCE_END.search(previous["text"])
                     new_sentence = not english or re.match(r"""[“‘"'(]*[A-Z]""", text)
+                    if (page_break and not sentence_end and pending and not bibliography
+                            and (english and re.match(r"[a-z]", text)
+                                 or not english and re.search(r"[\u3400-\u9fff，、]$", pending)
+                                 and re.match(r"[\u3400-\u9fff]", text))):
+                        indent = False
                     short_end = (
                         (aligned_wrap or page_break)
                         and previous["short"]
@@ -2464,7 +3217,12 @@ def _write_pdf_epub(src, working, output, cfg):
                     if (
                         indent
                         or value.get("index_start")
+                        or (not english and previous and previous.get("subheading"))
                         or reference_start
+                        or (endnotes and re.match(r"^(?:pages?|pp?\.)\s*\d+\b", text, re.I))
+                        or (page_break and previous["page"] + 1 < p
+                            and (previous["short"] or size > body_size * 1.4
+                                 or (text.isupper() and len(text) < 70)))
                         or short_end
                         or gap > paragraph_gap
                         or transition
@@ -2472,26 +3230,44 @@ def _write_pdf_epub(src, working, output, cfg):
                         or (markers and text[:1] in LIST_MARKERS)
                     ):
                         flush()
-                    pending = join_text(pending, text, english, vocabulary)
+                    pending = join_text(pending, text, english, vocabulary, kept_hyphens)
                     pending_pages.add(p)
                     previous = dict(
                         value,
                         page=p,
                         small=small,
                         side=side,
+                        subheading=(not english and x1-x0 < .85 * text_widths.get(side, 0)
+                                    and bool(re.fullmatch(r"\d{1,2}[.．、]\s*[\u3400-\u9fff：、]{4,38}", text))),
                         short=x1 - x0 < text_widths.get(side, 0) * 0.78,
                     )
         flush()
+        # Multi-column layouts allow more room at the bottom. Reconcile
+        # provisional edge warnings with the lines accepted in the final pass.
+        edges_left = {}
+        for p, rows in omitted_edges.items():
+            if p in pages:
+                accepted = source_page_records.get(str(p), {}).get("text", "").splitlines()
+                missing = [row for row in rows if clean_xml_text(row) not in accepted]
+                if missing:
+                    edges_left[p] = missing
+        if edges_left:
+            first = next(iter(edges_left.values()))[0]
+            warnings.append(f"Left out text at the page edge on pages: {sorted(edges_left)}. "
+                            f"It starts with “{first[:60]}”. Compare with the original.")
+        if skipped_opening_pages:
+            warnings.append(f"Left out opening drawings on pages: {skipped_opening_pages}")
         if character_count < max(12, len(pages) * 8):
             if not assets:
                 raise ValueError("No usable text or page images were found. Check this PDF and its OCR settings.")
-            warnings.append("Little searchable text was available. Retained page images can still be read.")
-        if empty_pages:
+            if not no_scan_text:
+                warnings.append("Little searchable text was available. Retained page images can still be read.")
+        if empty_pages and not no_scan_text:
             warnings.append(
                 f"Pages without extracted text (inspect for scans/dividers): {empty_pages}"
             )
         title = (
-            cfg.get("title") or pdf_title(doc.metadata.get("title"), src.stem)
+            cfg.get("title") or pdf_title(doc.metadata.get("title"), source_stem(src))
         )
         source_author = (doc.metadata.get("author") or "").strip()
         author = cfg.get("author", "").strip() or pdf_author(decode_library_field(source_author, "")) or "Unknown"
@@ -2502,16 +3278,16 @@ def _write_pdf_epub(src, working, output, cfg):
             credits = re.findall(r"(?m)^[ \t]*([\u3400-\u9fff]{2,4})[ \t]+著[ \t]*$", front)
             if len(credits) == 1 and title in front:
                 author = credits[0]
-        if english and start_page == 1 and (title == src.stem or author == "Unknown"):
-            front_title, front_author = front_metadata(doc, src.stem)
-            if front_title and title == src.stem and not cfg.get("title"):
+        if english and start_page == 1 and (title == source_stem(src) or author == "Unknown"):
+            front_title, front_author = front_metadata(doc, source_stem(src))
+            if front_title and title == source_stem(src) and not cfg.get("title"):
                 title = front_title
             if front_author and author == "Unknown" and not cfg.get("author"):
                 author = front_author
         if not english:
             inferred = None
-            named = re.fullmatch(r"([\u3400-\u9fff]{2,4})《([^》]+)》", src.stem)
-            quoted = re.fullmatch(r"《([^》]+)》([\u3400-\u9fff]{2,4})", src.stem)
+            named = re.fullmatch(r"([\u3400-\u9fff]{2,4})《([^》]+)》", source_stem(src))
+            quoted = re.fullmatch(r"《([^》]+)》([\u3400-\u9fff]{2,4})", source_stem(src))
             if named and any(re.search(r"(?m)^\s*" + named[1] + r"\s*著\s*$", doc[n-1].get_text())
                              for n in sorted(pages)[:5]):
                 inferred, book = named.groups()
@@ -2622,6 +3398,11 @@ def _write_pdf_epub(src, working, output, cfg):
     if font_codes:
         repairs["pdf_font_codes_repaired"] = font_codes
         warnings.append(f"Repaired {font_codes} font-specific character(s) in the PDF text layer.")
+    if removed_footnotes:
+        warnings.append(f"Removed small print at the foot of PDF pages {sorted(removed_footnotes)}. "
+                        "Details lists the text. Check that these were only page notes.")
+    if kept_hyphens:
+        repairs["line_end_hyphens_kept"] = len(kept_hyphens)
     if author_repaired:
         key = "repeated_pdf_author_removed" if source_author.startswith(author) and source_author != author else "pdf_author_cleaned"
         repairs[key] = 1
@@ -2629,6 +3410,9 @@ def _write_pdf_epub(src, working, output, cfg):
     return {
         "source": str(src),
         "ocr_language": ocr_language,
+        "language": language,
+        "line_end_hyphens_kept": sorted(kept_hyphens)[:100],
+        "omitted_edge_text": edges_left,
         "start_page": start_page,
         "end_page": end_page,
         "sections": len(sections),
@@ -2639,6 +3423,10 @@ def _write_pdf_epub(src, working, output, cfg):
         "images": len(assets),
         "bookmark_repairs": bookmark_repairs,
         "dedicated_pdf_cover": cover_only,
+        "download_lines_removed": cfg.get("_removed_notices", {}),
+        "removed_notice_text": cfg.get("_removed_notice_text", {}),
+        "removed_footnote_lines": removed_footnote_lines,
+        "removed_footnotes": removed_footnotes,
         "omitted_note_icons": omitted_note_icons,
         "retained_image_only_pages": image_only_pages,
         "skipped_embedded_text_scan_pages": skipped_embedded_text_scan_pages,
@@ -2655,6 +3443,7 @@ def _write_pdf_epub(src, working, output, cfg):
         "layout_image_pages": sorted(layout_image_pages),
         "rotated_table_pages": sorted(p for p, rotation in layout_rotations.items() if rotation),
         "ocr_unreadable_pages": unreadable_scans,
+        "ocr_no_text": no_scan_text,
         "ocr_retained_image_pages": sorted(ocr_artwork_pages),
         "rendered_artwork_pages": artwork_pages,
         "cropped_scan_illustrations": dict(cropped_illustration_pages),
@@ -2664,6 +3453,8 @@ def _write_pdf_epub(src, working, output, cfg):
         )
         + sum(len(boxes) for p, boxes in ocr_folios.items() if p in pages),
         "folio_cleaned_image_pages": sorted(cleaned_images),
+        "margin_cleanup_pages": sorted(p for p in pages if running.get(p) or cfg["_folio_keys"].get(p)
+                                       or ocr_folios.get(p)),
         "removed_running_lines": sum(len(running[p]) for p in pages & running.keys()),
         "warnings": warnings,
         "cleanup": repairs,

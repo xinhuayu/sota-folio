@@ -80,6 +80,15 @@ def test_file_drop():
 
 
 def main():
+    from Build.build import tree_files
+    with TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        for filename in ("README.md", "book.odt", "settings.local.json", "reader.sqlite3",
+                         "review.JSON", "notes.sdr/data.bin", "CONVERSION REPORT 1.json"):
+            entry = folder / filename
+            entry.parent.mkdir(exist_ok=True)
+            entry.touch()
+        assert list(tree_files(folder)) == [folder / "README.md"]
     test_file_drop()
     app = RUNTIME_DIR.parent / "sota_folio"
     # The embedded runtime can import through an 8.3 Windows directory alias.

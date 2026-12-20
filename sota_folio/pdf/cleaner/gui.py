@@ -7,13 +7,23 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
-import re
+import json
 import sys
 from sota_folio.cancellation import cancellable
 from sota_folio.drop import install
+from sota_folio.filenames import CLEANED
+from sota_folio.paths import CLEANER_MESSAGE
 
 def is_output(path):
-    return bool(re.search(rf"({SUFFIX}|{PAPER_SUFFIX})(-\d+)?$", path.stem, re.I))
+    return bool(CLEANED.search(path.stem))
+
+
+def tell_folio(kind, files):
+    """Report saved copies to the Sōta Folio window that opened this one."""
+    try:
+        print(CLEANER_MESSAGE + json.dumps({"kind": kind, "files": [[str(a), str(b)] for a, b in files]}), flush=True)
+    except (AttributeError, OSError, ValueError):
+        pass        # that window has been closed
 
 from ..preprocess import automatic_candidate
 from .background import STRENGTHS
@@ -41,8 +51,9 @@ def pdfs_in(paths) -> list[Path]:
 
 
 class App(ttk.Frame):
-    def __init__(self, root):
+    def __init__(self, root, for_folio=False):
         super().__init__(root, padding=8)
+        self.for_folio = for_folio      # opened from the conversion window
         self.root = root
         self.files = {}  # tree row -> path
         self.marks = {}  # tree row -> Candidate
@@ -113,7 +124,7 @@ class App(ttk.Frame):
         panes = ttk.PanedWindow(pick, orient="horizontal")
         panes.pack(fill="both", expand=True)
         left, right = ttk.Frame(panes), ttk.Frame(panes)
-        self.everywhere = tk.BooleanVar(value=True)
+        self.everywhere = tk.BooleanVar(value=False)
         self.every_button = ttk.Checkbutton(left, variable=self.everywhere,
                                             text="When I tick an item, do the same in every file that has it")
         paper = ttk.Frame(left)
@@ -344,7 +355,7 @@ class App(ttk.Frame):
         rows = [row]
         if self.everywhere.get():
             same = self.marks[row].signature
-            rows = [r for r, cand in self.marks.items() if cand.signature == same]
+            rows = [r for r, cand in self.marks.items() if cand.signature == same and set(cand.hints) == set(self.marks[row].hints)]
         (self.ticked.update if on else self.ticked.difference_update)(rows)
         for changed in rows:
             self.done.discard(self.tree.parent(changed))
@@ -452,7 +463,7 @@ class App(ttk.Frame):
         work = self._work_list()
         if not work or self.busy:
             return
-        self.outcome = []
+        self.outcome, self.copies = [], []
         self.saving = len(work)
         self.status.set(f"Cleaning, saving and checking {count(len(work), 'file')}...")
         for row, path, chosen in work:
@@ -489,14 +500,25 @@ class App(ttk.Frame):
         self.notes[row] = note
         if not error:  # pressing Save again does not make a second copy
             self.done.add(row)
+            if report.ok:
+                self.copies.append((self.files[row], report.output))
         self.outcome.append((not error and report.ok, line))
         self.saving -= 1
         if self.saving == 0 and not self.cancel.is_set():
             good = sum(ok for ok, _ in self.outcome)
             self.status.set(f"Finished: {good} of {count(len(self.outcome), 'file')} saved and checked.")
             self.refresh()
+            lines = "\n\n".join(line for _, line in self.outcome)
+            if self.for_folio and self.copies:
+                tell_folio("saved", self.copies)
+                copies = "cleaned copy" if len(self.copies) == 1 else f"{len(self.copies)} cleaned copies"
+                if messagebox.askyesno("Use the cleaned PDF?", f"{lines}\n\nUse the {copies} for conversion instead "
+                                       "of the original? Your settings stay, and the original file is not changed.",
+                                       parent=self.root):
+                    tell_folio("use", self.copies)
+                return
             box = messagebox.showinfo if good == len(self.outcome) else messagebox.showwarning
-            box("Finished", "\n\n".join(line for _, line in self.outcome), parent=self.root)
+            box("Finished", lines, parent=self.root)
 
 
 def main() -> int:
@@ -510,9 +532,10 @@ def main() -> int:
     root.geometry(f"{min(root.winfo_screenwidth()-32, int(1120 * scale))}x{min(root.winfo_screenheight()-90, int(700 * scale))}")
     style = ttk.Style(root)
     style.configure("Treeview", rowheight=int(24 * scale))
-    app = App(root)
-    if sys.argv[1:]:
-        app.dropped(sys.argv[1:])
+    names = [name for name in sys.argv[1:] if name != "--for-folio"]
+    app = App(root, for_folio="--for-folio" in sys.argv[1:])
+    if names:
+        app.dropped(names)
     root.mainloop()
     return 0
 

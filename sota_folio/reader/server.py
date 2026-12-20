@@ -73,6 +73,16 @@ class _ReaderRequest(BaseHTTPRequestHandler):
                 or not url.path.startswith(self.server.prefix)
                 or self.headers.get("Sec-Fetch-Site") == "cross-site"
                 or posting and self.headers.get("Origin") != self.server.origin):
+            # On Windows, closing with unread POST bytes can reset the
+            # connection before the caller sees the denial. Discard only
+            # small bodies with a strict time bound, without parsing them.
+            length = self.headers.get("Content-Length", "")
+            if posting and re.fullmatch(r"[0-9]{1,4}", length) and int(length) <= 4096:
+                try:
+                    self.connection.settimeout(.25)
+                    self.rfile.read1(int(length))
+                except OSError:
+                    pass
             self._error(404, "Reader address unavailable.")
             return None
         return unquote(url.path[len(self.server.prefix):])

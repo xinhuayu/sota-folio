@@ -1,4 +1,5 @@
 """Reader-friendly EPUB cleanup; conservative promotion and paragraph repair rules."""
+from sota_folio.marks import SITE_HOSTS, DOWNLOAD_DATE, stamp_date, known_notice, exact_match
 from sota_folio.cancellation import checked
 from pathlib import Path,PurePosixPath
 from zipfile import ZipFile,ZIP_DEFLATED
@@ -13,7 +14,7 @@ XHTML='http://www.w3.org/1999/xhtml'
 ET.register_namespace('',XHTML)
 READER_CSS='''body{margin:5%}p{text-align:justify!important;text-indent:1.5em!important;margin:0 0 .7em!important}li p,td p,th p,blockquote p,figcaption p,.noindent{text-indent:0!important}img,svg{max-width:100%;height:auto}pre{white-space:pre-wrap}table{border-collapse:collapse;max-width:100%}td,th{padding:.25em .4em;border:1px solid}'''
 FONT_EXT={'.ttf','.otf','.woff','.woff2'}
-AD_HOSTS={'oceanofpdf.com','www.oceanofpdf.com','doubleclick.net','googleadservices.com','googlesyndication.com'}
+AD_HOSTS=SITE_HOSTS|{'doubleclick.net','googleadservices.com','googlesyndication.com'}
 AD_CLASSES={'advertisement','ad-banner','adsbygoogle','sponsored-content','promo-banner','advertising-banner'}
 
 def tag(node):return node.tag.rsplit('}',1)[-1] if isinstance(node.tag,str) else ''
@@ -29,15 +30,53 @@ def ad_link(url):
     host=(urlsplit(url).hostname or '').casefold()
     return any(host==h or host.endswith('.'+h) for h in AD_HOSTS)
 
-def promotional(node):
+def promotional(node, kept=()):
     if tag(node) in {'html','body','head'}:return False
     label=(node.get('aria-label','')+' '+node.get('alt','')).strip().casefold()
     classes=set((node.get('class','')+' '+node.get('id','')).casefold().split())
     if classes & AD_CLASSES or label in {'advertisement','advertising','sponsored advertisement'}:return True
-    if tag(node) in {'div','p','aside'} and re.sub(r'\s+','',''.join(node.itertext())).casefold() in {'oceanofpdf.com','www.oceanofpdf.com'}:return True
     if tag(node)=='img' and not node.get('data-src'):
         return node.get('width') in {'0','1'} and node.get('height') in {'0','1'}
     return False
+
+def notice_blocks(tree, kept=(), marker=""):
+    """Only complete, text-only blocks qualify. Preserve notes, artwork and links' targets.
+
+    An EPUB has no page margins, so a notice from an unknown site may be a citation.
+    """
+    result = set()
+    def plain(node):
+        if tag(node) not in {'p','div','aside','footer'}:
+            return ""
+        if any(tag(n) not in {'a','span','em','i','b','strong','small','br','u','font'}
+               for n in node.iter() if n is not node):
+            return ""
+        return text(node).strip()
+
+    def visit(parent):
+        if tag(parent) in {'head','nav','table','figure','pre','code','math','blockquote','ol','ul'}:
+            return
+        if re.search(r'\b(?:footnote|endnote|reference|bibliography|citation)\b',parent.get('class',''),re.I):
+            return
+        nodes=list(parent)
+        for i,node in enumerate(nodes):
+            value=plain(node)
+            key="".join(value.split()).casefold()
+            if key in kept:
+                continue
+            if value and (known_notice(value) or key in SITE_HOSTS or exact_match(value, marker)):
+                result.add(node)
+                if known_notice(value):
+                    for j in (i-1,i+1):
+                        if 0 <= j < len(nodes):
+                            date=plain(nodes[j])
+                            if (stamp_date(date) or DOWNLOAD_DATE.fullmatch(date)) and "".join(date.split()).casefold() not in kept:
+                                result.add(nodes[j])
+            elif tag(node) in {'body','main','article','div','section','footer','header','aside'}:
+                visit(node)
+    visit(tree)
+    return result
+
 
 def clean_css(source,reader=True,keep_fonts=False):
     def declarations(tokens):
@@ -73,14 +112,15 @@ def _last_text(node):
         if found:return found
     return (node,'text') if node.text else None
 
-def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,stats=None):
+def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,stats=None,kept=(),marker=""):
     if stats is None:stats={}
     repair_content_tree(tree, stats)
     for k in ('promotional_blocks_removed','promotional_links_removed','paragraphs_joined','fonts_removed'):stats.setdefault(k,0)
     removed=[]
+    notices = notice_blocks(tree, kept, marker) if promotions else set()
     for parent in list(tree.iter()):
         for child in list(parent):
-            if tag(child) in {'script','iframe'} or promotions and promotional(child):
+            if tag(child) in {'script','iframe'} or child in notices or promotions and promotional(child, kept):
                 removed.extend(n.get('src','') for n in child.iter() if tag(n)=='img')
                 # Keep text following a removed element in its original position.
                 tail=child.tail or '';index=list(parent).index(child)
@@ -91,6 +131,7 @@ def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,sta
                 if index:parent[index-1].tail=(parent[index-1].tail or '')+tail
                 else:parent.text=(parent.text or '')+tail
                 stats['promotional_blocks_removed']+=1
+                if child in notices:stats.setdefault('removed_notice_text',[]).append(text(child).strip()[:200])
                 continue
             if tag(child)=='a' and promotions and (ad_link(child.get('href','')) or 'sponsored' in child.get('rel','').split()):
                 child.attrib.pop('href',None);child.attrib.pop('rel',None);stats['promotional_links_removed']+=1
@@ -115,30 +156,49 @@ def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,sta
             node.tag='{'+XHTML+'}span';node.attrib.pop('face',None);node.attrib.pop('size',None)
         if tag(node)=='style':node.text=clean_css(node.text or '',reader,keep_fonts)
     if join:
+        from sota_folio.pdf.text import join_text
         # Repair hard wraps within a paragraph without changing poetry/code/math.
+        protected_nodes=set()
+        for node in tree.iter():
+            if node in protected_nodes or tag(node) in {'nav','table','li','aside','pre','figure','blockquote','code','math'} or re.search(
+                    r'note|poem|verse|caption|reference',node.get('class',''),re.I):
+                protected_nodes.add(node)
+                protected_nodes.update(node)
         for paragraph in tree.iter():
+            if paragraph in protected_nodes:continue
             if tag(paragraph)!='p' or re.search(r'note|poem|verse|caption',paragraph.get('class',''),re.I):continue
             if any(tag(n) in {'pre','code','math','svg'} for n in paragraph.iter()):continue
             for n in paragraph.iter():
                 for attr in ('text','tail'):
                     value=getattr(n,attr)
                     if not value:continue
-                    value,count=re.subn(r'([A-Za-z]{2,})[-¬\u00ad][ \t]*\r?\n[ \t]*([a-z])',r'\1\2',value)
+                    value,count=re.subn(r'([A-Za-z]{2,}[-¬\u00ad])[ \t]*\r?\n[ \t]*([a-z][A-Za-z]*)',
+                                        lambda m: join_text(m[1],m[2],True),value)
                     setattr(n,attr,value)
                     stats['broken_words_joined']=stats.get('broken_words_joined',0)+count
         for parent in tree.iter():
             if tag(parent) not in {'body','div','section'}:continue
+            if parent in protected_nodes:continue
             nodes=list(parent);i=0
             while i+1<len(nodes):
                 a,b=nodes[i:i+2];left,right=text(a).rstrip(),text(b).lstrip()
-                protected=any(n.get('id') or n.get('name') or tag(n) in {'img','math','table','pre','br'} for n in b.iter()) or any(tag(n) in {'img','math','table','pre','br'} for n in a.iter())
+                protected=a in protected_nodes or b in protected_nodes or any(n.get('id') or n.get('name') or tag(n) in {'img','math','table','pre','br'} for n in b.iter()) or any(tag(n) in {'img','math','table','pre','br'} for n in a.iter())
                 special=any(re.search(r'note|poem|verse|caption|reference',n.get('class',''),re.I) for n in (a,b))
                 discretionary=bool(re.search(r'[A-Za-z]{2,}[-¬\u00ad]$',left) and re.match(r'[a-z]',right))
                 broken=bool(len(left)>=40 and not re.search(r'[.!?。！？:;：；][”’"\')]*$',left) and re.match(r'[a-z]',right))
-                if tag(a)==tag(b)=='p' and left and right and not protected and not special and (discretionary or broken):
+                chinese=bool(len(left)>=24 and re.search(r'[\u3400-\u9fff，、]$',left)
+                             and re.match(r'[\u3400-\u9fff]',right)
+                             and not re.match(r'(?:第.{1,6}[章节篇]|[一二三四五六七八九十]+、)',right)
+                             and (left.endswith(('，','、')) or a.get('data-source-pages') and b.get('data-source-pages')
+                                  and a.get('data-source-pages')!=b.get('data-source-pages')))
+                if tag(a)==tag(b)=='p' and left and right and not protected and not special and (discretionary or broken or chinese):
                     slot=_last_text(a)
-                    if discretionary and slot:setattr(slot[0],slot[1],getattr(slot[0],slot[1])[:-1])
-                    _append_text(a,('' if discretionary else ' ')+(b.text or '').lstrip())
+                    if slot:
+                        tail=getattr(slot[0],slot[1]).rstrip()
+                        if discretionary and not join_text(left,right,True).startswith(left):
+                            tail=tail[:-1]
+                        setattr(slot[0],slot[1],tail)
+                    _append_text(a,('' if discretionary or chinese else ' ')+(b.text or '').lstrip())
                     for child in list(b):a.append(child)
                     source_pages=set((a.get('data-source-pages','')+' '+b.get('data-source-pages','')).split())
                     if source_pages:a.set('data-source-pages',' '.join(sorted(source_pages,key=lambda s:int(s) if s.isdigit() else 0)))
@@ -199,7 +259,7 @@ def repair_symbols(tree, path, stats, warnings):
         warnings.append(f'{path}: marked {count} unknown symbol(s) with □. Check against the source ({codes}).')
 
 
-def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,fallback_title=None):
+def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,fallback_title=None,kept=(),marker=""):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src,dest=Path(source).resolve(),Path(destination).resolve()
@@ -260,10 +320,17 @@ def clean_epub(source,destination,*,reader=True,join=True,promotions=True,optimi
         keep_fonts=any(PRIVATE.search(text(t)) for t in trees.values())
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
         if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
+        if source_sections is not None:
+            from sota_folio.convert.checks import source_section
+            paths = {item.get("id"): reference(package_path, item.get("href", "")) for item in manifest}
+            for ref in checked(pkg.find("{*}spine")):
+                path = paths.get(ref.get("idref"))
+                if path in trees:
+                    source_sections[path] = source_section(trees[path], promotions, kept, marker)
         removed_images=set();remaining=set();empty_docs=set()
         for name,tree in checked(trees.items()):
             before=stats.get('promotional_blocks_removed',0)
-            removed_images.update(reference(name,url) for url in clean_tree(tree,reader=reader,join=join,promotions=promotions,keep_fonts=keep_fonts,stats=stats) if url)
+            removed_images.update(reference(name,url) for url in clean_tree(tree,reader=reader,join=join,promotions=promotions,kept=kept,marker=marker,keep_fonts=keep_fonts,stats=stats) if url)
             body=tree.find('{*}body')
             if (body is not None and not text(body).strip() and not any(tag(n) in {'img','svg','math','table'} for n in body.iter())
                     and stats.get('promotional_blocks_removed',0)>before):empty_docs.add(name)

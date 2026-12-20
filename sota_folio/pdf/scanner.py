@@ -1,6 +1,7 @@
 """Scan detection, image cleanup, and offline OCR."""
 from sota_folio.cancellation import checkpoint, run_worker
 
+import math
 import json
 import os
 import re
@@ -15,11 +16,15 @@ from statistics import median
 import pymupdf as fitz
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
-from .text import normalize, pdf_lines
+from .text import PRINT_LETTERS, normalize, pdf_lines
 
 
 class OcrLanguageUnavailable(ValueError):
     """The requested local Windows recognizer is missing."""
+
+
+class OcrFailed(ValueError):
+    """Recognition broke on every page. This is different from finding no text."""
 
 
 def scan_background(page, image):
@@ -49,7 +54,16 @@ def usable_scan_text(page, lines):
             and letters >= len(text) * 0.5
         ):
             counts.append(letters)
-    return len(counts) >= 3 and sum(counts) >= 60
+    if len(counts) >= 3 and sum(counts) >= 60:
+        return True
+    # Narrow magazine columns can all fall below the normal width cutoff.
+    # Require independent bands of sustained prose, to avoid trusting tables or noise.
+    if len(lines) >= 18:
+        from .layout import several_columns
+        prose = [r for r in lines if readable_scan_line(r["text"])
+                 and sum(c.isalpha() for c in r["text"]) >= 12]
+        return several_columns(prose, page.rect) is not None
+    return False
 
 
 def ocr_candidate(page):
@@ -146,6 +160,42 @@ def confident_blank_scan(page):
     return sum(histogram[:235]) < max(12, leveled.width * leveled.height * 0.00002)
 
 
+def _record(stats, key, p):
+    if stats is not None and p not in stats.setdefault(key, []):
+        stats[key].append(p)
+
+
+def line_position(row, scale):
+    """One badly measured line should not discard the rest of its page."""
+    if not isinstance(row, dict) or not isinstance(row.get("text"), str):
+        return None
+    try:
+        coords = {k: row[k] / scale for k in ("x", "y", "right", "bottom")}
+    except (KeyError, TypeError, OverflowError):
+        return None
+    if (all(map(math.isfinite, coords.values()))
+            and coords["right"] > coords["x"] and coords["bottom"] > coords["y"]):
+        return coords
+    return None
+
+
+def _ocr_raster(page, p, clean, stats, zoom):
+    """Retry one bad raster once at lower resolution without paper filtering."""
+    for factor in (zoom, 1.4):
+        checkpoint()
+        try:
+            scale = min(factor, 3200 / max(page.rect.width, page.rect.height))
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+            image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            if clean and factor == zoom:
+                image = clean_ocr_image(image, stats, p)
+            return image, scale
+        except (RuntimeError, ValueError, ArithmeticError, fitz.mupdf.FzErrorBase):
+            _record(stats, "raster_retries", p)
+    _record(stats, "raster_failed", p)
+    return None, None
+
+
 def _paddle_pages(doc, pages, minimum, clean_background, stats):
     from .paddle_worker import PACK
 
@@ -153,6 +203,7 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
     if not (PACK / "small_det.onnx").is_file():
         stats["paddle_unavailable"] = True
         return recognized
+    consecutive_failures = 0
     for first in range(0, len(pages), 16):
         batch = pages[first:first+16]
         with tempfile.TemporaryDirectory(prefix="folio-ocr-") as folder:
@@ -162,14 +213,13 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
             scales = {}
             for p in batch:
                 checkpoint()
-                page = doc[p-1]
-                scale = min(2.7, 3200 / max(page.rect.width, page.rect.height))
+                image, scale = _ocr_raster(doc[p-1], p, clean_background, stats, 2.7)
+                if image is None:
+                    continue
                 scales[p] = scale
-                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
-                image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
-                if clean_background:
-                    image = clean_ocr_image(image, stats, p)
                 image.save(images / f"{p}.png", compress_level=1)
+            if not scales:
+                continue
             failed = False
             try:
                 run_worker([sys.executable, "-B", "-X", "utf8", "-m",
@@ -179,40 +229,47 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except (OSError, subprocess.SubprocessError):
                 failed = True
-            for p in batch:
+            for p in scales:
                 checkpoint()
                 try:
                     result = json.loads((output / f"{p}.json").read_text("utf8"))
                     counters = result["stats"]
                     lines = []
                     for row in result["rows"]:
-                        coords = {k: row[k]/scales[p] for k in ("x", "y", "right", "bottom")}
-                        if not (coords["right"] > coords["x"] and coords["bottom"] > coords["y"]):
+                        coords = line_position(row, scales[p])
+                        if coords is None:
+                            _record(stats, "lines_skipped", p)
                             continue
-                        lines.append(dict(text=row["text"].strip(), **coords,
+                        lines.append(dict(text=row["text"].strip().translate(PRINT_LETTERS), **coords,
                                           size=coords["bottom"] - coords["y"], words=[]))
+                        if row.get("alternatives"):
+                            lines[-1]["alternatives"] = row["alternatives"]
                     for key in ("uncertain", "retried", "changed"):
                         stats[key] = stats.get(key, 0) + counters[key]
                     if sum(c.isalnum() for line in lines for c in line["text"]) >= minimum:
                         recognized[p] = lines
-                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+                    _record(stats, "paddle_failed", p)
                     continue
-            if failed:
+            # One damaged batch should not change engines for the rest of a book.
+            consecutive_failures = consecutive_failures + 1 if failed else 0
+            if consecutive_failures >= 2:
                 stats["paddle_unavailable"] = True
                 break
     return recognized
 
 
-def preferred_engine(doc, engine="auto"):
+def preferred_engine(doc, engine="auto", *, pages=None):
     """Sample the original PDF, including scans with searchable text layers."""
     if engine in ("windows", "paddle"):
         return engine
     if engine != "auto":
         raise ValueError("ocr_engine must be auto, windows or paddle")
     digital = scans = 0
-    count = min(15, len(doc))
+    numbers = range(1, len(doc)+1) if pages is None else pages
+    count = min(15, len(numbers))
     for i in range(count):
-        page = doc[i * (len(doc) - 1) // max(1, count - 1)]
+        page = doc[numbers[i * (len(numbers) - 1) // max(1, count - 1)] - 1]
         if any(scan_background(page, image) for image in page.get_image_info()):
             scans += 1
         elif sum(c.isalnum() for c in page.get_text()) >= 40:
@@ -241,7 +298,7 @@ def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=T
             windows = _windows_ocr(doc, pending, language, minimum_characters=minimum_characters,
                                    clean_background=clean_background, stats=stats)
         except (OSError, ValueError):
-            if engine == "auto" and preferred == "windows" and supported:
+            if (engine == "auto" or stats.get("auto_fallback")) and preferred == "windows" and supported:
                 recognized = _paddle_pages(doc, pending, minimum_characters, clean_background, stats)
                 stats["paddle_pages"] = sorted(recognized)
             if not recognized:
@@ -250,6 +307,15 @@ def local_ocr(doc, pages, language, *, minimum_characters=12, clean_background=T
         else:
             stats["windows_pages"] = sorted(windows)
             recognized.update(windows)
+            retry = [p for p in pending if p in stats.get("windows_failed", ()) and p not in recognized]
+            if retry and (engine == "auto" or stats.get("auto_fallback")) and preferred == "windows" and supported:
+                recovered = _paddle_pages(doc, retry, minimum_characters, clean_background, stats)
+                recognized.update(recovered)
+                stats["paddle_pages"] = sorted(recovered)
+    attempted = set(pages) - set(stats.get("raster_failed", ()))
+    if not recognized and attempted and attempted <= set(stats.get("windows_failed", ())):
+        raise OcrFailed("Text recognition stopped working and read none of the scanned pages. "
+                        "Restart Windows and try again, or choose another Text recognition method under More options.")
     return recognized
 
 
@@ -279,15 +345,13 @@ def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_backgroun
             scales = {}
             for p in batch:
                 checkpoint()
-                page = doc[p - 1]
-                scale = min(2.5, 3200 / max(page.rect.width, page.rect.height))
+                image, scale = _ocr_raster(doc[p-1], p, clean_background, stats, 2.5)
+                if image is None:
+                    continue
                 scales[p] = scale
-                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
-                if clean_background:
-                    image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
-                    clean_ocr_image(image, stats, p).save(images / f"{p}.png")
-                else:
-                    pix.save(images / f"{p}.png")
+                image.save(images / f"{p}.png", compress_level=1)
+            if not scales:
+                continue
             try:
                 run_worker(
                     [
@@ -315,51 +379,46 @@ def _windows_ocr(doc, pages, language, *, minimum_characters=12, clean_backgroun
                     raise OcrLanguageUnavailable(
                         f"Windows OCR language {language} is unavailable. Install its Windows language pack or choose an installed language."
                     ) from error
-                raise ValueError(
-                    f"Local OCR failed for {language}. Check the installed Windows OCR language or set ocr to off. "
-                    f"{diagnostic[:350]}"
-                ) from error
-            except subprocess.TimeoutExpired as error:
-                raise ValueError(
-                    f"Local OCR timed out on PDF pages {batch[0]}–{batch[-1]}."
-                ) from error
-            for p in batch:
+                # Completed sibling pages can still have valid output files.
+                if stats is not None:
+                    stats["windows_worker_error"] = True
+            except subprocess.TimeoutExpired:
+                if stats is not None:
+                    stats["windows_worker_error"] = True
+            for p in scales:
                 checkpoint()
-                rows = json.loads(
-                    (output / f"{p}.json").read_text(encoding="utf-8-sig")
-                )
-                lines = []
-                for row in rows:
-                    words = row.get("words", [])
-                    line_text = row["text"]
-                    if words and any(not readable_scan_line(word["text"]) for word in words):
-                        line_text = " ".join(
-                            word["text"] for word in words if readable_scan_line(word["text"])
-                        )
-                    text = re.sub(rf"(?<={cjk})\s+(?={cjk})", "", line_text).strip()
-                    if not text:
-                        continue
-                    x, y, right, bottom = (
-                        row[k] / scales[p] for k in ("x", "y", "right", "bottom")
+                try:
+                    rows = json.loads(
+                        (output / f"{p}.json").read_text(encoding="utf-8-sig")
                     )
-                    lines.append(
-                        dict(
-                            text=text,
-                            x=x,
-                            y=y,
-                            right=right,
-                            bottom=bottom,
-                            size=bottom - y,
-                            words=[
-                                dict(
-                                    text=word["text"],
-                                    **{key: word[key] / scales[p]
-                                       for key in ("x", "y", "right", "bottom")},
-                                )
-                                for word in words
-                            ],
-                        )
-                    )
-                if sum(char.isalnum() for line in lines for char in line["text"]) >= minimum_characters:
-                    recognized[p] = lines
+                    lines = []
+                    for row in rows:
+                        coords = line_position(row, scales[p])
+                        if coords is None:
+                            _record(stats, "lines_skipped", p)
+                            continue
+                        raw_words = row.get("words", [])
+                        words = []
+                        if not isinstance(raw_words, list):
+                            _record(stats, "word_positions_skipped", p)
+                            raw_words = []
+                        for word in raw_words:
+                            pos = line_position(word, scales[p])
+                            if pos is None:
+                                _record(stats, "word_positions_skipped", p)
+                            elif readable_scan_line(word["text"]):
+                                words.append(dict(text=word["text"], **pos))
+                        # Missing word geometry does not invalidate the full line transcript.
+                        line_text = row["text"]
+                        if not readable_scan_line(line_text) and raw_words:
+                            line_text = " ".join(w["text"] for w in raw_words if isinstance(w, dict)
+                                                 and isinstance(w.get("text"), str) and readable_scan_line(w["text"]))
+                        text = re.sub(rf"(?<={cjk})\s+(?={cjk})", "", line_text).strip().translate(PRINT_LETTERS)
+                        if text:
+                            lines.append(dict(text=text, **coords, words=words,
+                                              size=coords["bottom"] - coords["y"]))
+                    if sum(char.isalnum() for line in lines for char in line["text"]) >= minimum_characters:
+                        recognized[p] = lines
+                except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+                    _record(stats, "windows_failed", p)
     return recognized

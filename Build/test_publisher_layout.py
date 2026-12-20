@@ -9,6 +9,7 @@ import pymupdf as fitz
 from PIL import Image
 
 from Build.test_content_regressions import make_epub
+from sota_folio.marks import KNOWN_SITES
 from sota_folio.convert.epub.cleanup import clean_epub
 from sota_folio.convert.kfx.writer import _index_markers, _kfx_authors
 from sota_folio.pdf.converter import (
@@ -47,10 +48,10 @@ def test_pdf():
     entries = index_entries(rows, index_gutter(rows, 400))
     assert [r["text"] for r in entries] == ["Alpha, 1, 2", "Beta, 3", "Gamma, 4", "Omega, 5"]
     with fitz.open() as doc:
-        for name in ("A Guide to Trees", "A N N A F I E L D", "© University Press 2025",
-                     "Anna Field is a researcher at University Press."):
+        for name in ("A Sample Title", "T E S T A U T H O R", "© University Press 2025",
+                     "Test Author is a researcher at University Press."):
             doc.new_page().insert_text((70, 100), name)
-        assert front_metadata(doc, "AGuidetoTrees") == ("A Guide to Trees", "Anna Field")
+        assert front_metadata(doc, "ASampleTitle") == ("A Sample Title", "Test Author")
     with fitz.open() as doc:
         for name in ("Part I", "C H A P T E R O N E", "Chapter Twenty-One", "Index"):
             doc.new_page().insert_text((70, 100), name)
@@ -61,6 +62,13 @@ def test_pdf():
         assert len(spelled_chapters(doc, {}, range(1, 6))) == 4
         page = doc.new_page(width=400, height=600)
         row = dict(text="Downloaded from https://example.invalid", x=375, right=390, y=90, bottom=300)
+        # One notice from an unknown site can be a citation. Repeated margin stamps are not.
+        assert not margin_download(row, page, {})
+        repeated = {"_ocr_lines": {i: [dict(row, x=40, right=240, y=30, bottom=40)] for i in (1, 2, 3)}}
+        assert margin_download(row, page, repeated)
+        assert not margin_download(row, page, {**repeated, "remove_watermark": False})
+        assert not margin_download(dict(row, x=60, right=250), page, repeated)
+        row["text"] = f"Downloaded from https://{KNOWN_SITES[0]}"
         assert margin_download(row, page, {}) and not margin_download(row, page, {"remove_watermark": False})
         assert not margin_download(dict(row, x=60, right=250), page, {})
         data = io.BytesIO()

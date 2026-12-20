@@ -8,6 +8,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile, ZIP_STORED
 
+from sota_folio.marks import KNOWN_SITES
+
 
 def normalized_marker(value):
     value = re.sub(r"\s+", "", value).casefold()
@@ -15,11 +17,16 @@ def normalized_marker(value):
     return value.removeprefix("www.").rstrip("/")
 
 
+def wanted_marks(marker):
+    """The entered text, or the built-in download-site lines when none was entered."""
+    return {normalized_marker(marker)} if marker.strip() else set(KNOWN_SITES)
+
+
 class WatermarkDivs(HTMLParser):
     def __init__(self, text, marker):
         super().__init__(convert_charrefs=True)
         self.text = text
-        self.marker = normalized_marker(marker)
+        self.markers = wanted_marks(marker)
         self.offsets = [0]
         self.offsets.extend(match.end() for match in re.finditer("\n", text))
         self.stack = []
@@ -49,7 +56,7 @@ class WatermarkDivs(HTMLParser):
         if tag.rsplit(":", 1)[-1] != "div" or not self.stack:
             return
         entry = self.stack.pop()
-        if not entry["protected"] and normalized_marker("".join(entry["text"])) == self.marker:
+        if not entry["protected"] and normalized_marker("".join(entry["text"])) in self.markers:
             end = self.text.find(">", self.position()) + 1
             if end:
                 self.ranges.append((entry["start"], end))
@@ -80,6 +87,7 @@ def verify_document_cleanup(before, after, marker, removed):
     """Check the XML tree against removing only standalone watermark divs."""
     from sota_folio.convert.azw3.writer import read_xhtml
 
+    markers = wanted_marks(marker)
     expected = read_xhtml(before)
     actual = read_xhtml(after)
     allowed = {"div", "p", "a", "i", "b", "span", "em", "strong", "br"}
@@ -91,7 +99,7 @@ def verify_document_cleanup(before, after, marker, removed):
             tag = child.tag.rsplit("}", 1)[-1]
             is_marker = (
                 tag == "div"
-                and normalized_marker("".join(child.itertext())) == normalized_marker(marker)
+                and normalized_marker("".join(child.itertext())) in markers
                 and all(node.tag.rsplit("}", 1)[-1] in allowed for node in child.iter())
             )
             if is_marker:
@@ -147,7 +155,7 @@ def write_clean_epub(src, dest, marker):
     return blocks, documents
 
 
-def clean_epub_watermarks(source, destination, marker="oceanofpdf.com", text_compression="palmdoc", force=False):
+def clean_epub_watermarks(source, destination, marker="", text_compression="palmdoc", force=False):
     from sota_folio.files import staged_book
     from sota_folio.convert.azw3.writer import convert_epub
 
@@ -156,7 +164,7 @@ def clean_epub_watermarks(source, destination, marker="oceanofpdf.com", text_com
         raise ValueError("Choose an EPUB source and an EPUB or AZW3 destination.")
     if src == dest or (dest.exists() and src.samefile(dest)):
         raise ValueError("Choose a separate output file.")
-    if not normalized_marker(marker):
+    if marker.strip() and not normalized_marker(marker):
         raise ValueError("Enter the watermark text to remove.")
     warnings = []
     with staged_book(dest, force, warnings) as output:
@@ -168,6 +176,6 @@ def clean_epub_watermarks(source, destination, marker="oceanofpdf.com", text_com
         else:
             blocks, documents = write_clean_epub(src, output, marker)
     if blocks == 0:
-        warnings.append("No standalone div matched the watermark text.")
+        warnings.append("No separate line matched the text." if marker.strip() else "No common download-site line was found.")
     return dict(source=str(src), output=str(dest), output_bytes=dest.stat().st_size,
                 watermark_blocks=blocks, watermark_documents=documents, warnings=warnings)

@@ -21,7 +21,7 @@ CHINESE_CAPTION_NUMBER = re.compile(
     r"^[图圖表]\s*(?:\d+|[IlⅠ]{1,3})(?:\s*[-–—－.．一]\s*[0-9IlⅠ]+)+"
 )
 CAPTION_REFERENCE = re.compile(
-    r"^[\d–—－-]|^\s*(?:[)）。，、]|显示|顯示|所示|可见|可見|反映|是|shows?\b|illustrates?\b|presents?\b)",
+    r"^[\d–—－-]|^\s*(?:[)）。，、]|中(?:看到|看出|可见|可見|给出|給出|列出|所示)|显示|顯示|所示|可见|可見|反映|是|shows?\b|illustrates?\b|presents?\b)",
     re.I,
 )
 CONTINUED_TABLE = re.compile(r"^(?:(?:續前|续前)表|表[（(]续[）)]|table\s+continued\b)", re.I)
@@ -35,6 +35,55 @@ class ScanIllustration:
 
 def line_rect(line):
     return fitz.Rect(line["x"], line["y"], line["right"], line["bottom"])
+
+
+_CREDIT = re.compile(
+    r"^(?:(?:for more )?(?:art(?:work)?|illustrations?|photographs?|photos?|portrait|painting)"
+    r"\s+(?:by\b|credits?\b|:)|(?:illustrated|photographed|painted) by\b|"
+    r"(?:image|picture|photo) credits?\b|©\s*\w|摄影[：:]|插画[：:])", re.I)
+
+
+def picture_credits(rect, rows, body_size):
+    """Small bylines over a picture and rotated credits along its sides.
+
+    Require a credit cue as well as geometry. A masked crop can still contain
+    ordinary text, labels and headings, which must stay in reading order.
+    """
+    if rect.width < 10 * body_size or rect.height < 7 * body_size:
+        return []
+    groups = []
+    side = []
+    for row in sorted(rows, key=lambda r: (r["y"], r["x"])):
+        size = row["size"]
+        if size > .9 * body_size or row.get("note") or not row["text"].strip():
+            continue
+        box = line_rect(row)
+        if box.height > 3 * box.width:
+            if (box.y0 >= rect.y0 and box.y1 <= rect.y1
+                    and min(abs(box.x0 - rect.x0), abs(box.x1 - rect.x1)) <= 2.5 * size
+                    and _CREDIT.match(row["text"])):
+                side.append([row])
+            continue
+        if box not in rect or box.width > rect.width * .65 or len(row["text"]) > 100:
+            continue
+        for group in reversed(groups):
+            last = group[-1]
+            if (-.25 * size <= row["y"] - last["bottom"] <= size
+                    and abs(last["size"] - size) <= .2 * size
+                    and min(abs(row[k] - last[k]) for k in ("x", "right")) <= size):
+                group.append(row)
+                break
+        else:
+            groups.append([row])
+    credits = []
+    for group in groups:
+        if len(group) > 6:
+            continue
+        byline = any(re.match(r"^[Bb]y\s+[A-ZÀ-Þ]", r["text"])
+                     for r in group[1:])
+        if _CREDIT.match(group[0]["text"]) or (byline and group[0]["text"][0].isupper()):
+            credits.append(group)
+    return credits + side
 
 
 def caption_kind(text):
@@ -124,13 +173,17 @@ def prose_barriers(lines, scope, notes, components):
         text = line["text"]
         if not re.search(r"[A-Za-z\u3400-\u9fff]", text):
             continue
-        ends_sentence = bool(re.search(r"[。！？.!?][”’」』）)]*$", text))
-        if re.search(r"\d.*\d.*\d", text) and not ends_sentence and len(re.findall(r"[\u3400-\u9fff]", text)) < 10:
+        ends_sentence = bool(re.search(r"[。！？.!?][”’」』）)①-⑳]*$", text))
+        # A line with several quantities can still continue a paragraph.
+        # Require matching margins, baseline spacing and sentence punctuation.
+        continuation = ends_sentence or text.endswith(("，", "；", "、"))
+        if re.search(r"\d.*\d.*\d", text) and not continuation and len(re.findall(r"[\u3400-\u9fff]", text)) < 10:
             continue
         if any(
             -1 <= line["y"] - previous["bottom"] <= max(5, previous["size"] * .9)
             and abs(line["x"] - previous["x"]) <= max(3, previous["size"] * .8)
-            and previous["size"] * .8 <= line["size"] <= previous["size"] * 1.2
+            and previous["size"] * .8 <= line["size"] <= previous["size"] * (
+                1.35 if ends_sentence and previous["text"].endswith(("，", "、", "；")) else 1.2)
             and line["right"] - line["x"] >= scope.width * (.045 if ends_sentence else .12)
             for previous in body[:]
         ):
@@ -160,15 +213,20 @@ def horizontal_rules(mask, left, top, scale):
             groups.append([y])
     result = []
     for group in groups:
-        if len(group) > max(4, 3 * scale):
+        if len(group) > max(5, 4 * scale):
             continue
-        y = max(group, key=levels.__getitem__)
-        data = mask.crop((0, y, width, y+1)).tobytes()
+        # A slightly tilted rule crosses several raster rows. Project a
+        # narrow strip, closing only pinholes, never gaps between columns.
+        strip = mask.crop((0, max(0, group[0]-1), width, min(height, group[-1]+2)))
+        data = strip.resize((width, 1), Image.Resampling.BOX).point(
+            [0]+[255]*255).tobytes()
+        data = re.sub(rb"(?<=\xff)\x00{1,2}(?=\xff)", lambda m: b"\xff"*len(m[0]), data)
         runs = re.findall(rb"\xff+", data)
         if not runs:
             continue
         rule = max(runs, key=len)
-        if len(rule) < width * .30:
+        if len(rule) < width * .30 or (
+                len(group) > max(4, 3 * scale) and len(rule) < width * .60):
             continue
         start = data.index(rule)
         result.append(fitz.Rect(left + start/scale, top+group[0]/scale,
@@ -214,6 +272,35 @@ def image_band(mask, rect, scale, below):
                      min(rect.y1, rect.y0+(y1+1)/scale+5))
 
 
+def include_axis(trimmed, band, rows):
+    """Sparse line plots can have long gaps in ink between numbered ticks."""
+    ticks = sorted((r for r in rows if band.y0 <= r["y"] and r["bottom"] <= band.y1
+                    and re.fullmatch(r"[-−]?\d+(?:[.,]\d+)?%?", r["text"].strip())),
+                   key=lambda r: r["y"])
+    result = fitz.Rect(trimmed)
+    for first in ticks:
+        aligned = [r for r in ticks if abs(first["right"] - r["right"]) < 7
+                   and r["y"] >= first["y"]]
+        if len(aligned) < 3:
+            continue
+        step = aligned[1]["y"] - first["y"]
+        if not 9 <= step <= 70:
+            continue
+        run = aligned[:2]
+        for tick in aligned[2:]:
+            if abs(tick["y"] - run[-1]["y"] - step) > .2 * step:
+                break
+            run.append(tick)
+        if len(run) >= 3 and run[-1]["bottom"] >= trimmed.y0-step*1.5 and first["y"] <= trimmed.y1+step:
+            result.y0 = min(result.y0, max(band.y0, first["y"] - 6))
+            result.y1 = max(result.y1, min(band.y1, run[-1]["bottom"] + 6))
+            for row in rows:
+                if (band.y0 <= row["y"] < result.y0 and result.y0-row["bottom"] < 18
+                        and re.fullmatch(r"[（(][^()（）]{1,8}[）)]", row["text"])):
+                    result.y0 = max(band.y0, row["y"]-3)
+    return result
+
+
 def scan_illustrations(page, lines, components, gutter=None):
     """Crop captioned charts/tables to ink between the surrounding text lines.
 
@@ -256,7 +343,25 @@ def scan_illustrations(page, lines, components, gutter=None):
             first=line)]
         credited_ids = {id(line) for line in credited}
         barriers = prose_barriers(local, scope, credited_ids, components)
-        top = max([scope.y0, label.y0 - page_rect.height * .64] + [
+        if kind == "figure":
+            # OCR can join a row of vertical category labels into apparent prose.
+            # Require both a nearby plot and several aligned numeric ticks.
+            for plot in components:
+                if plot.width < .36 * scope.width or not 0 < label.y0-plot.y1 < 60:
+                    continue
+                ticks = [r for r in local if plot.y0-25 <= r["y"] <= plot.y1
+                         and abs(r["right"]-plot.x0) < 25 and re.fullmatch(r"\d+", r["text"])]
+                if len(ticks) >= 4:
+                    barriers = [r for r in barriers if not (
+                        plot.y1-3 <= r["y"] <= plot.y1+22 and r["bottom"] < label.y0
+                        and re.fullmatch(r"[\u3400-\u9fff]{6,}", r["text"])
+                        and sum(abs(other["y"]-r["y"]) < r["size"] and
+                                re.fullmatch(r"[\u3400-\u9fff]{6,}", other["text"]) is not None
+                                for other in local) >= 2)]
+        # A chart below a table must not absorb that table's data rows.
+        prior = [item.rect.y1 for item in results if item.rect.y1 < label.y0
+                 and item.rect.x0 < label.x1 and item.rect.x1 > label.x0]
+        top = max([scope.y0, label.y0 - page_rect.height * .64] + prior + [
             line["bottom"] + 1 for line in barriers + nearby_anchors + credited
             if line["bottom"] <= label.y0
         ])
@@ -311,7 +416,8 @@ def scan_illustrations(page, lines, components, gutter=None):
             trusted = (rules >= 2 or numeric_rows >= 5) if kind == "table" else graphic or (
                 rules >= 1 and numeric_rows >= 3)
             if trusted:
-                band = image_band(mask, band, scale, below)
+                trimmed = image_band(mask, band, scale, below)
+                band = include_axis(trimmed, band, local) if kind == "figure" else trimmed
                 mask = pixels(band)
                 choices.append((band, mask))
                 break
@@ -345,6 +451,15 @@ def scan_illustrations(page, lines, components, gutter=None):
         clip = (box + (-4, -3, 4, 3)) & scope
         clip.y0 = max(top, clip.y0)
         clip.y1 = min(bottom, clip.y1)
+        # Side-by-side prose can be joined to plot labels by OCR. A body
+        # boundary through a substantial plot is not a safe crop. Leave the
+        # caption unresolved so the caller retains the complete page.
+        if kind == "figure" and any(
+                piece.width >= scope.width * .2 and piece.height >= page_rect.height * .09
+                and piece.x0 < label.x1 and piece.x1 > label.x0
+                and .08 < (piece & clip).get_area() / piece.get_area() < .9
+                for piece in components):
+            continue
         if (clip.is_empty or clip.get_area() > page_rect.get_area() * .72
                 or any((clip & line_rect(row)).get_area() >= line_rect(row).get_area() * .2
                        for row in barriers if not line_rect(row).is_empty)

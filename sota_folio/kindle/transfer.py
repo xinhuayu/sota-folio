@@ -262,6 +262,8 @@ def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_
             try:
                 thumbnail_book_hash = _hash(source)
                 thumbnail = make_kindle_thumbnail(source, Path(temporary))
+                if thumbnail is None:
+                    warning = "KFX has no designated cover. No Library thumbnail was generated."
             except (OSError, ValueError, KeyError, AttributeError, ParseError, BadZipFile, Image.DecompressionBombError) as error:
                 warning = str(error)
 
@@ -291,6 +293,8 @@ def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_
             if thumbnail:
                 request.update(thumbnail=str(thumbnail), thumbnail_book_sha256=thumbnail_book_hash)
             result = _shell(request)
+        if extension == ".kfx" and result.get("kindle_verified") and not result.get("kindle_thumbnail"):
+            warning = warning or result.get("kindle_thumbnail_warning") or "Library thumbnail was not verified."
         if warning and result.get('kindle_verified'):
             result['kindle_thumbnail_warning'] = warning
         return result

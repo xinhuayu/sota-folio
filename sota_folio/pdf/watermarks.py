@@ -24,6 +24,7 @@ def page_lines(page):
 
 
 def find_pdf_watermarks(source):
+    from sota_folio.marks import notice
     pages_by_text = defaultdict(set)
     positions = defaultdict(lambda: defaultdict(set))
     labels = {}
@@ -48,7 +49,7 @@ def find_pdf_watermarks(source):
     for key, pages in pages_by_text.items():
         domain = bool(DOMAIN.fullmatch(labels[key].replace(" ", "")))
         stable = max(len(p) for p in positions[key].values())
-        if domain or (len(pages) >= max(3, math.ceil(total * .6)) and stable >= len(pages) * .6):
+        if domain or notice(labels[key], margin=True) or (len(pages) >= max(3, math.ceil(total * .6)) and stable >= len(pages) * .6):
             candidates.append(dict(text=labels[key], pages=sorted(pages),
                                    page_count=total, domain=domain))
     return sorted(candidates, key=lambda item: (-item["domain"], -len(item["pages"]), item["text"]))

@@ -346,7 +346,7 @@ def test_vector_tree_and_fraction(root):
     first = 'Keep this explanatory text above the branching figure searchable.'
     last = 'Keep the following conclusion as a regular paragraph.'
     with fitz.open() as doc:
-        doc.set_metadata({'author': 'Casey RiveraRivera'})
+        doc.set_metadata({'author': 'Author NameName'})
         page = doc.new_page(width=480, height=620)
         page.insert_text((50, 70), first, fontsize=11)
         for end in ((113, 112), (113, 193)):
@@ -381,7 +381,7 @@ def test_vector_tree_and_fraction(root):
             output = extracted
         with ZipFile(output) as z:
             path = ET.fromstring(z.read('META-INF/container.xml')).find('.//{*}rootfile').get('full-path')
-            assert ET.fromstring(z.read(path)).findtext('.//{*}creator') == 'Casey Rivera'
+            assert ET.fromstring(z.read(path)).findtext('.//{*}creator') == 'Author Name'
             bodies = [ET.fromstring(z.read(name)).find('{*}body') for name in z.namelist() if name.endswith('.xhtml')]
             text = ' '.join(' '.join(''.join(body.itertext()) for body in bodies).split())
             assert first in text and last in text

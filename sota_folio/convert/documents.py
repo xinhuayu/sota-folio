@@ -139,8 +139,10 @@ def docx_document(path,assets,stats):
             rels=relationships[part]
             for child in source:
                 name=child.tag.rsplit('}',1)[-1]
-                if name in {'pPr','rPr','del'}:continue
+                # Moved text also appears at its new place, in moveTo.
+                if name in {'pPr','rPr','del','moveFrom'}:continue
                 if name=='t':append_text(parent,child.text or '')
+                elif name=='noBreakHyphen':append_text(parent,'-')
                 elif name=='tab':append_text(parent,'    ')
                 elif name in {'br','cr'}:append_text(parent,' ')
                 elif name=='hyperlink':

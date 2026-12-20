@@ -3,7 +3,7 @@ from sota_folio.cancellation import checkpoint, ConversionCancelled
 from pathlib import Path
 import tempfile,shutil,json
 
-def convert_book(source,destination,config=None,force=False):
+def convert_book(source,destination,config=None,force=False,*,defer_report=False):
  from sota_folio.convert.checks import preflight,save_conversion_report
  src,dest=Path(source).resolve(),Path(destination).resolve();cfg=dict(config or {})
  if src.suffix.lower() not in {'.pdf','.epub','.mobi','.azw3','.azw','.prc','.docx','.txt','.md','.markdown','.html','.htm'}:raise ValueError('Unsupported source format. Choose PDF, EPUB, MOBI/KF8, DOCX, TXT, Markdown or HTML.')
@@ -17,7 +17,11 @@ def convert_book(source,destination,config=None,force=False):
    from sota_folio.convert.kfx.writer import check_source_epub
    check_source_epub(src)
   checkpoint()
-  _convert_book(src,dest,cfg,force,report)
+  with tempfile.TemporaryDirectory(prefix='folio-cleaned-') as folder:
+   cleaned=Path(folder)/'cleaned.pdf'
+   if cfg.pop('save_cleaned_pdf',False) and src.suffix.lower()=='.pdf':cfg['save_cleaned_pdf']=str(cleaned)
+   _convert_book(src,dest,cfg,force,report)
+   if cleaned.is_file():save_cleaned_pdf(src,cleaned,dest.parent,report)
  except ConversionCancelled:
   raise
  except Exception as error:
@@ -30,11 +34,26 @@ def convert_book(source,destination,config=None,force=False):
    error.add_note('Conversion report: '+path)
   raise
  report['status']=report.get('validation',{}).get('status','passed')
- if report.get('pdf_cleanup',{}).get('removed_pages') or report['preflight']['issues'] or report['repairs'] or report.get('warnings') or report.get('ocr_details'):
+ if (report["content_check"]["issues"] or report.get("ocr_no_text")
+     or report.get("ocr_details",{}).get("reviewed_ocr",{}).get("skipped_pages")):
+  report["status"]="needs review"
+ if not defer_report and (report.get('pdf_cleanup',{}).get('removed_pages') or report['preflight']['issues'] or report['repairs'] or report.get('warnings') or report.get('ocr_details')):
   path=save_conversion_report(dest,report)
   if path:report['report_path']=path
   else:report.setdefault('warnings',[]).append('The book was saved, but the conversion report could not be written.')
  return report
+
+
+def save_cleaned_pdf(src,cleaned,folder,report):
+ """Keep the cleaned PDF as a new file. The finished book is safe even if this fails."""
+ from sota_folio.files import staged_book
+ from sota_folio.pdf.cleaner.core import default_output
+ try:
+  target=default_output(src,folder)
+  with staged_book(target,False,report.setdefault('warnings',[])) as stage:shutil.copyfile(cleaned,stage)
+  report['pdf_cleanup']['cleaned_pdf']=str(target)
+ except OSError as error:
+  report.setdefault('warnings',[]).append(f'The book was saved, but the cleaned PDF could not be saved. {error}')
 
 
 def _convert_book(src,dest,cfg,force,report):
@@ -63,7 +82,11 @@ def _convert_book(src,dest,cfg,force,report):
    apply_review(src,raw,cfg['equation_review'])
    report['repairs'].append({'kind':'reviewed_equations','count':len(cfg['equation_review'][1])})
   checkpoint()
-  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  expected={}
+  kept=set()
+  if src.suffix.lower()=='.pdf':
+   kept={''.join(s[1].split()).casefold() for s in cfg.get('keep_marks',()) if len(s)>1 and s[0]=='text'}
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,source_sections=expected,fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
   report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))
@@ -77,6 +100,10 @@ def _convert_book(src,dest,cfg,force,report):
   covered=work/'covered.epub'
   epub_cover=prepare_epub_cover(clean,covered,_index_href,preserve_artwork=True)
   checked_epub=validate_epub(covered)
+  from sota_folio.convert.checks import compare_epub
+  report["content_check"]=compare_epub(expected,covered,report)
+  report["warnings"].extend(report["content_check"]["issues"])
+  del expected
   checkpoint()
   clean=covered
   if epub_cover['action']!='kept' or epub_cover.get('pages_repaired'):

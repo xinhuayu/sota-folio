@@ -17,6 +17,13 @@ __pycache__/
 *.tar.gz
 
 # Private documents, conversions, device snapshots, and review results
+CLAUDE_*.md
+*.sqlite*
+*.db
+*.odt
+*.cbz
+*.cbr
+*.fb2
 /work/
 /tmp/
 /output/

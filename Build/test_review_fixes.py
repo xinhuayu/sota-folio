@@ -21,8 +21,8 @@ def test_pdf_invalid_text_layer(root):
         page.insert_text((72, 100), "What happens when searchable text contains a control character?")
         document.save(pdf)
 
-    def damaged_text(page):
-        for line in pdf_lines(page):
+    def damaged_text(page, **options):
+        for line in pdf_lines(page, **options):
             line['text'] = line['text'].replace('What', 'W\x18at')
             yield line
 

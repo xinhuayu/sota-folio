@@ -27,6 +27,8 @@ The pack contains the Small detector and recognizer and the Medium recognizer. M
 
 Medium retries a region when its mean score is below 0.90 or its lowest character score is below 0.75. A replacement must improve the mean by more than 0.015, score at least 0.75 on average, preserve or improve the minimum score, and retain at least three quarters of the original length. These thresholds are heuristics. If Medium is unavailable the app keeps Small’s reading.
 
+When troubleshooting a scan, start with the physical page numbers in the warnings. The converter retries a failed raster at lower resolution and keeps successful OCR results from a partial batch. In automatic mode it can retry failed pages with another engine. Check image-only pages visually. The report includes `removed_running_lines`, `removed_footnote_lines` and `download_lines_removed`. The removed wording is under `removed_footnotes` and `removed_notice_text`. Page notes are kept unless `remove_footnotes=True`. Use `exact_watermark` for a specific standalone line and keep `remove_watermark` enabled.
+
 The report’s `ocr_details` section lists physical PDF pages processed by each engine, Windows fallback attempts, uncertain regions, retries and changes. Counts cover page extraction. Language detection and secondary image checks are separate.
 
 ## Build prerequisites
@@ -57,6 +59,7 @@ The first command opens the multi-format conversion help. The second opens the P
 | Folder | What it contains |
 | --- | --- |
 | [sota_folio](../sota_folio) | Windows interface and shared file, image, and filename helpers |
+| [sota_folio/app.py](../sota_folio/app.py) | Main window. `tool_tabs.py` holds the Clean, Shrink and Read tabs, `books.py` the per-book settings and result labels, `jobs.py` background work, and `preferences.py` the remembered choices |
 | [sota_folio/convert](../sota_folio/convert) | Conversion pipeline, document import, and format-specific code for EPUB, KFX, AZW3, and MOBI |
 | [sota_folio/pdf](../sota_folio/pdf) | PDF conversion, scan detection, OCR, illustration cropping, and PDF watermark cleanup |
 | [sota_folio/kindle](../sota_folio/kindle) | Kindle USB transfer and cover thumbnails |
@@ -64,6 +67,16 @@ The first command opens the multi-format conversion help. The second opens the P
 | [sota_folio/reader](../sota_folio/reader) | Loopback browser reader, bundled rendering assets, and local reading positions |
 | [Source/boko](../Source/boko) | Modified Rust KFX writer |
 | [Build](../Build) | Build scripts, Windows USB helper source, and regression checks |
+
+## Rebuild a local portable copy
+
+For changes to the Python code, documentation or screenshots, open PowerShell in the extracted **Sota Folio** folder. Keep a backup of any previous ZIP in `dist`. Use the included runtime and native helpers to run the checks and build the portable archive.
+
+```powershell
+& ".\Build Sota Folio.cmd" zip
+```
+
+The build runs the test suite, writes a temporary archive, checks its integrity and tests an extracted copy before replacing `dist/sota-folio-windows-x64.zip`. Pass `check` instead of `zip` to run the tests alone. Changes to Boko or the USB helper require recompiling those components using the full build below.
 
 ## Rebuild the portable and source ZIPs
 

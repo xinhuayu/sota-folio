@@ -6,6 +6,12 @@ from pathlib import PureWindowsPath
 
 FILENAME_LIMIT = 240
 INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+CLEANED = re.compile(r"(?:_no-watermark|_white-background)(?:-\d+)?$", re.I)
+
+
+def source_stem(path):
+    """The book's own name, without the ending the PDF cleaner adds to its copies."""
+    return CLEANED.sub("", path.stem) or path.stem
 
 
 def pinyin_title(stem):

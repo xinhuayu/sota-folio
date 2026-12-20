@@ -83,6 +83,13 @@ def conversion_summary(report):
             f"\n{skipped} redundant page scans skipped · "
             f"{image_only} image-only pages retained"
         )
+    if count := (report.get("cleanup") or {}).get("inline_note_markers"):
+        summary += f"\nReplaced {count} ebook note icons with inline text"
+    for key, action in (("inline_symbols", "Replaced symbol images with text"), ("inline_graphics", "Kept small graphics inline")):
+        if count := (report.get("cleanup") or {}).get(key):
+            summary += f"\n{action} · {count}"
+    if notes := report.get("inline_note_markers"):
+        summary += f"\nReplaced {sum(notes.values())} inline markers on {len(notes)} PDF pages"
     if pages := report.get("margin_cleanup_pages"):
         summary += "\nRunning headers or page numbers removed on PDF pages " + ", ".join(map(str, pages))
     if marks := report.get("download_lines_removed"):
@@ -128,6 +135,10 @@ def conversion_summary(report):
     if recovered:
         summary += f"\nContents entries recovered · {recovered}"
     navigation = report.get("validation", {}).get("navigation", {})
+    if navigation.get("anchors_checked"):
+        summary += f"\nKFX link targets checked · {navigation['anchors_checked']}"
+    if navigation.get("offsets_corrected"):
+        summary += f"\nKFX link positions corrected · {navigation['offsets_corrected']}"
     if navigation.get("opening_label") and not navigation.get("issues"):
         summary += f"\nKindle opening · {navigation['opening_label']}"
     if navigation.get("contents_links_retargeted"):

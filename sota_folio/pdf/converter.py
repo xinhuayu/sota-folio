@@ -23,7 +23,7 @@ from statistics import median
 import pymupdf as fitz
 from PIL import Image, ImageFilter
 
-from sota_folio.images import optimize_image
+from sota_folio.images import optimize_image, marker_symbol, INLINE_SYMBOLS
 from sota_folio.convert.epub.repair import clean_xml_text
 from sota_folio.convert.epub.structure import XHTML, validate_epub, xhtml
 from sota_folio.filenames import source_stem
@@ -41,7 +41,7 @@ from .layout import (
 )
 from . import book_outline, scan_proof
 from .text import imprint_spellings, repair_scan_text
-from .text import LIST_MARKERS, append, book_vocabulary, join_text, markup, normalize, pdf_author, pdf_lines
+from .text import LIST_MARKERS, Rich, append, book_vocabulary, join_text, markup, normalize, pdf_author, pdf_lines
 from .vector import decision_trees, fraction_crops, segments, stacked_fractions
 
 # A bare number in the page margin is a folio. Roman folios are lowercase
@@ -1037,7 +1037,83 @@ def join_heading_initials(rows, top, bottom, page, cfg):
     return [line for i, line in enumerate(rows) if i not in consumed]
 
 
-def page_lines(page, cfg):
+def inline_note_images(page, images, warnings):
+    """Only consider compact images. Do not mistake full-page or web links for notes."""
+    candidates = {}
+    for i, image in enumerate(images):
+        rect = fitz.Rect(image["bbox"])
+        if 0 < rect.height <= 32 and .36 * rect.height <= rect.width <= 1.40 * rect.height:
+            candidates[i] = rect
+    if not candidates:
+        return {}
+    try:
+        links = page.get_links()
+    except (RuntimeError, ValueError):
+        warnings.append(f"Could not read link annotations on PDF page {page.number + 1}. Page content was retained.")
+        return {}
+    result = {}
+    for i, rect in candidates.items():
+        area = rect.get_area()
+        hits = [link for link in links if (rect & link["from"]).get_area() >= .8 * area]
+        if hits and not any(link["kind"] == fitz.LINK_GOTO and link["from"].get_area() <= 3 * area
+                            for link in hits):
+            continue
+        result[i] = (rect, bool(hits), images[i].get("xref", 0))
+    return result
+
+
+def place_note_markers(lines, candidates, repeats, label, placed, *, verified=False):
+    """Attach text before PDF fragments on opposite sides of the icon are merged."""
+    for index, (rect, linked, xref) in candidates.items():
+        recurring = xref and repeats.get(xref, 0) >= 3
+        adjacent = []
+        above = []
+        for j, row in enumerate(lines):
+            size = row["size"]
+            if not .28 * size <= rect.height <= 1.6 * size or rect.width > 1.7 * size:
+                continue
+            delta = (row["y"] + row["bottom"] - rect.y0 - rect.y1) / 2
+            if abs(delta) <= .75 * size:
+                for left, gap in ((True, rect.x0 - row["right"]), (False, row["x"] - rect.x1)):
+                    if -.25 * size <= gap <= .55 * size:
+                        adjacent.append((not left, abs(delta) + abs(gap), j))
+            elif (linked and (recurring or verified) and 0 < rect.y0 - row["y"] <= 2 * size
+                  and row["bottom"] <= rect.y0 + .3 * size
+                  and abs(row["x"] - rect.x0) < size and SENTENCE_END.search(row["text"])):
+                above.append((row["y"], j))
+        if adjacent:
+            prefix, _, j = min(adjacent)
+        elif above:
+            # A reference can wrap alone to the next line after a full line.
+            prefix, j = False, max(above)[1]
+        else:
+            continue
+        row = lines[j]
+        text = row["text"]
+        if not linked or (verified and label in INLINE_SYMBOLS):
+            # Require prose on both sides, or repetition after a full sentence.
+            sides = {side: lines[k]["text"] for side, _, k in reversed(sorted(adjacent))}
+            prose = sides.get(False, "") + sides.get(True, "")
+            between = len(sides) == 2 and not SENTENCE_END.search(sides[False])
+            if not between and (not recurring or prefix or not SENTENCE_END.search(text)):
+                continue
+            if (len(re.findall(r"[一-鿿A-Za-z]", prose)) < (3 if between else 6)
+                    or re.search(r"[=+∑∫√<>]", prose)):
+                continue
+        value = label(index, rect, xref) if callable(label) else label
+        if not value:
+            continue
+        updated = dict(row, text=append(value, text) if prefix else append(text, value))
+        if adjacent:
+            if prefix:
+                updated["x"] = rect.x0
+            else:
+                updated["right"] = rect.x1
+        lines[j] = updated
+        placed.add(index)
+
+
+def page_lines(page, cfg, *, notes=None):
     width, height = page.rect.width, page.rect.height
     top = height * cfg.get("top_margin", 0.025)
     bottom = height * (1 - cfg.get("bottom_margin", 0.035))
@@ -1146,6 +1222,19 @@ def page_lines(page, cfg):
             initial["y"] = adjacent[0]["y"]
             # Use a local copy so subsequent passes see unmodified OCR geometry.
             lines[initial_index] = initial
+    if raw is not None:
+        # OCR sometimes gives an isolated circled annotation its own row.
+        for mark in list(lines):
+            if mark["text"] not in ("(注)", "(註)") and mark["text"] not in INLINE_SYMBOLS:
+                continue
+            rect = line_rect(mark)
+            others = [r for r in lines if r is not mark]
+            placed = set()
+            place_note_markers(others, {0: (rect, True, None)}, {}, mark["text"], placed, verified=True)
+            if placed:
+                lines = others
+    if notes:
+        place_note_markers(lines, *notes)
     # Fragments of the same printed line are often separate PDF text objects.
     rows = []
     for line in sorted(lines, key=lambda z: (z["y"], z["x"])):
@@ -2603,6 +2692,22 @@ def _write_pdf_epub(src, working, output, cfg):
             ocr_stats["reviewed_ocr"] = replay
             if replay["skipped_pages"]:
                 warnings.append(f"Skipped unmatched or ambiguous reviewed OCR lines on PDF pages {replay['skipped_pages']}.")
+        scan_markers = Counter()
+        for number, rows in checked(ocr_lines.items()):
+            for row in rows:
+                text = row["text"]
+                if not re.search("[注註]", text):
+                    continue
+                for m in reversed(list(re.finditer(r"(?<![(（])[注註](?![)）])", text))):
+                    try:
+                        ring = scan_proof.circled_marker(doc[number-1], row, m.start())
+                    except (ValueError, RuntimeError, fitz.mupdf.FzErrorBase):
+                        ring = False
+                    if ring:
+                        before = row["text"]
+                        row["text"] = before[:m.start()] + "(" + m[0] + ")" + before[m.end():]
+                        scan_proof.record_change(corrections, number, "Note marker", before, row["text"])
+                        scan_markers[number] += 1
         ocr_folios = ocr_folio_boxes(doc, sorted(pages), ocr_lines)
         scan_page_set = set(scan_pages)
         cleaned_images = set()
@@ -2739,6 +2844,46 @@ def _write_pdf_epub(src, working, output, cfg):
         repeated_images = Counter(im[0] for p in doc for im in p.get_images())
         image_infos = {}
         prepared_lines = {}
+        replaced_notes = {}
+        note_label = "(note)" if english else "(註)" if traditional else "(注)"
+        marker_cache = {}
+        def with_notes(page, images):
+            candidates = inline_note_images(page, images, warnings)
+            if not candidates:
+                return page_lines(page, cfg)
+            repeats = Counter(xref for _, _, xref in candidates.values() if xref)
+            for ref in repeats:
+                repeats[ref] = max(repeats[ref], repeated_images[ref])
+            placed = set()
+            def identify(index, rect, xref):
+                # Render the composite. Raw image streams often omit the mask.
+                key = (xref or (page.number, index), tuple(images[index].get("transform", ())[:4]))
+                if key in marker_cache:
+                    return marker_cache[key]
+                try:
+                    scale = 64 / max(rect.width, rect.height)
+                    data = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=rect,
+                                           annots=False).tobytes("png")
+                except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
+                    return None
+                value = marker_symbol(data)
+                if not value and len(marker_cache) < 16 and (candidates[index][1] or repeats[xref] >= 3):
+                    from sota_folio.convert.epub.cleanup import _read_note_icons
+                    guess = _read_note_icons([data]).get(data)
+                    if guess:
+                        value = guess if guess in INLINE_SYMBOLS else note_label
+                if not value and retain_images:
+                    name = f"img{len(assets):04}.png"
+                    assets[("inline", key)] = (name, data)
+                    value = Rich("◊", [(0, 1, "icon", "images/" + name)])
+                marker_cache[key] = value
+                return value
+
+            result = page_lines(page, cfg, notes=(candidates, repeats, identify, placed))
+            if placed:
+                replaced_notes[page.number + 1] = placed
+            return result
+
         prepared_scan_crops = {}
         prepared_illustrations = {}
         cropped_illustration_pages = Counter()
@@ -2752,7 +2897,7 @@ def _write_pdf_epub(src, working, output, cfg):
                 image_infos[p] = images
                 if not any(scan_background(page, image) for image in images):
                     continue
-                lines = page_lines(page, cfg)
+                lines = with_notes(page, images)
                 prepared_lines[p] = lines
                 if not usable_scan_text(page, lines) and sum(
                     prose_line(line, page.rect.width) for line in lines
@@ -2813,13 +2958,18 @@ def _write_pdf_epub(src, working, output, cfg):
         empty_pages, image_only_pages = [], []
         two_column_pages, artwork_pages, text_table_pages = [], [], []
         skipped_scan_pages, skipped_embedded_text_scan_pages = set(), []
-        omitted_note_icons = removed_footnote_lines = 0
+        removed_footnote_lines = 0
         removed_footnotes = {}
         for p in checked(sorted(pages)):
             page = doc[p - 1]
-            lines = prepared_lines.pop(p) if p in prepared_lines else page_lines(page, cfg)
+            images = image_infos.pop(p) if p in image_infos else (
+                page.get_image_info(xrefs=True) if p not in plates and (retain_images or page.get_images()) else []
+            )
             if p in layout_image_pages or p in plates:
                 lines = []
+                replaced_notes.pop(p, None)
+            else:
+                lines = prepared_lines.pop(p) if p in prepared_lines else with_notes(page, images)
             add_links(page, lines)
             font_codes += sum(line.get("pdf_font_codes_repaired", 0) for line in lines)
             source_lines = [
@@ -2841,9 +2991,6 @@ def _write_pdf_epub(src, working, output, cfg):
                 for rect, cells in page_artwork(page, cfg, lines)
                 if retain_images or cells is not None
             ]
-            images = image_infos.pop(p) if p in image_infos else (
-                page.get_image_info(xrefs=True) if retain_images and p not in plates else []
-            )
             drop_scan = p in prepared_scan_crops
             scan_crops = []
             if drop_scan:
@@ -3010,18 +3157,10 @@ def _write_pdf_epub(src, working, output, cfg):
                         warnings.append(f"Heading not matched on PDF page {p}; inserted at page start: {h['title']}")
                     events.append((-1, "heading", h, page.rect.x0, page.rect.x1))
             if retain_images:
-                try:
-                    page_links = page.get_links()
-                except (RuntimeError, ValueError):
-                    page_links = []
-                    warnings.append(f"Could not read link annotations on PDF page {p}. Page content was retained.")
-                note_links = [
-                    link["from"]
-                    for link in page_links
-                    if link["kind"] == fitz.LINK_GOTO
-                ]
                 composite_background_added = False
                 for index, im in enumerate(images):
+                    if index in replaced_notes.get(p, ()):
+                        continue
                     background = scan_background(page, im)
                     if background and drop_scan:
                         skipped_scan_pages.add(p)
@@ -3038,23 +3177,6 @@ def _write_pdf_epub(src, working, output, cfg):
                         (rect & region).get_area() >= rect.get_area() * 0.8
                         for region, _ in regions
                     ):
-                        continue
-                    # A small image over an internal link in a text line is a note marker.
-                    if (
-                        0 < rect.width <= 14
-                        and 0 < rect.height <= 14
-                        and any(
-                            (rect & link).get_area() >= rect.get_area() * 0.8
-                            for link in note_links
-                        )
-                        and any(
-                            rect.y0 < line["bottom"]
-                            and rect.y1 > line["y"]
-                            and line["x"] - 2 <= rect.x0 <= line["right"] + 14
-                            for line in lines
-                        )
-                    ):
-                        omitted_note_icons += 1
                         continue
                     if background and (p in layout_image_pages or sum(scan_background(page, layer) for layer in images) > 1):
                         if composite_background_added:
@@ -3247,7 +3369,7 @@ def _write_pdf_epub(src, working, output, cfg):
                     if (bibliography or endnotes) and pending and side in outer_margins and x0 > outer_margins[side] + 2:
                         indent = False  # Hanging reference continuations belong to the entry.
                     page_break = previous and previous["page"] != p
-                    sentence_end = previous and SENTENCE_END.search(previous["text"])
+                    sentence_end = previous and SENTENCE_END.search(previous["text"].removesuffix(note_label))
                     new_sentence = not english or re.match(r"""[“‘"'(]*[A-Z]""", text)
                     if (page_break and not sentence_end and pending and not bibliography
                             and (english and re.match(r"[a-z]", text)
@@ -3487,7 +3609,8 @@ def _write_pdf_epub(src, working, output, cfg):
         "removed_notice_text": cfg.get("_removed_notice_text", {}),
         "removed_footnote_lines": removed_footnote_lines,
         "removed_footnotes": removed_footnotes,
-        "omitted_note_icons": omitted_note_icons,
+        "omitted_note_icons": 0,
+        "inline_note_markers": dict(scan_markers + Counter({n: len(items) for n, items in replaced_notes.items()})),
         "retained_image_only_pages": image_only_pages,
         "skipped_embedded_text_scan_pages": skipped_embedded_text_scan_pages,
         "skipped_scan_pages": sorted(skipped_scan_pages),

@@ -16,6 +16,69 @@ PNG = b"\x89PNG\r\n\x1a\n"
 VISUAL_METADATA = ("icc_profile", "exif", "gamma", "chromaticity", "srgb", "dpi")
 
 
+INLINE_SYMBOLS = frozenset("?？!！※*⁎†‡○●□■△▲▽▼◇◆★☆◎◯◊▪▫◦•①②③④⑤⑥⑦⑧⑨⑩")
+
+
+@lru_cache(maxsize=1)
+def _symbol_templates():
+    from PIL import ImageDraw
+    templates = []
+    for chars, method, points in (
+        ("○●", "ellipse", (0,0,31,31)),
+        ("□■", "rectangle", (0,0,31,31)),
+        ("△▲", "polygon", [(0,31),(16,0),(31,31)]),
+        ("▽▼", "polygon", [(0,0),(16,31),(31,0)]),
+        ("◇◆", "polygon", [(0,16),(16,0),(31,16),(16,31)]),
+    ):
+        for width in (1,2,3,4,5,0):
+            mask = Image.new("L", (32,32))
+            getattr(ImageDraw.Draw(mask), method)(points, outline=255, width=width or 1,
+                                                   fill=None if width else 255)
+            templates.append((chars[int(width == 0)], mask))
+    return templates
+
+
+def marker_symbol(data):
+    """Match plain silhouettes only. A badge containing a glyph is not an empty ring."""
+    from PIL import ImageChops, ImageOps
+    try:
+        with Image.open(BytesIO(data)) as im:
+            if max(im.size) > 512 or getattr(im, "is_animated", False):
+                return None
+            rgba = im.convert("RGBA")
+            paper = Image.new("RGB", im.size, "white")
+            paper.paste(rgba, mask=rgba.getchannel("A"))
+            ink = ImageOps.invert(paper.convert("L"))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    high = ink.getextrema()[1]
+    if high < 45:
+        return None
+    ink = ink.point(lambda v: 255 if v > high * .48 else 0)
+    ink = ink.crop(ink.getbbox())
+    w, h = ink.size
+    # A question mark has a broad curved top, a narrow stem and a detached dot.
+    if .34*h < w < .92*h and h >= 12:
+        def bounds(y0, y1):
+            return ink.crop((0, int(h*y0), w, int(h*y1))).getbbox()
+        top, stem, dot = bounds(0,.35), bounds(.54,.72), bounds(.81,1)
+        if (top and stem and dot and top[2]-top[0] >= .85*w
+                and stem[2]-stem[0] < .55*w and dot[2]-dot[0] < .5*w
+                and abs(dot[0]+dot[2]-w) < .35*w and abs(dot[0]-stem[0]) < .25*w
+                and any(not ink.crop((0,y,w,y+1)).getbbox() for y in range(int(.68*h),int(.84*h)))):
+            return "?"
+    if min(w,h) < 6 or not .72*h <= w <= 1.36*h:
+        return None
+    mask = ink.resize((32,32), Image.Resampling.NEAREST)
+    best = (1, None)
+    for label, template in _symbol_templates():
+        diff = ImageChops.difference(mask, template).histogram()[255]
+        score = diff / max(1, ImageChops.lighter(mask, template).histogram()[255])
+        if score < best[0]:
+            best = score, label
+    return best[1] if best[0] <= .14 else None
+
+
 class _Transform(ct.Structure):
     _fields_ = [
         ("region", ct.c_int * 4),

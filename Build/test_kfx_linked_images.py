@@ -105,6 +105,9 @@ def main():
             make_epub(source, linked_only)
             report = write_kfx(source, kfx, work)
             assert report["status"] == "passed" and report["drm_scheme"] == 0, report
+            assert report["navigation"]["anchors_checked"] == (1 if linked_only else 2), report
+            if not linked_only:
+                assert report["navigation"]["source_positions_matched"] == 2, report
             assert report["cover"]["action"] == "generated", report
             thumbnail = make_kindle_thumbnail(kfx, work)
             with Image.open(thumbnail) as cover:

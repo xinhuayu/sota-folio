@@ -1,6 +1,7 @@
 """Reader-friendly EPUB cleanup; conservative promotion and paragraph repair rules."""
 from sota_folio.marks import SITE_HOSTS, DOWNLOAD_DATE, stamp_date, known_notice, exact_match
 from sota_folio.cancellation import checked
+from sota_folio.images import marker_symbol, INLINE_SYMBOLS
 from pathlib import Path,PurePosixPath
 from zipfile import ZipFile,ZIP_DEFLATED
 from urllib.parse import urlsplit,unquote
@@ -111,6 +112,275 @@ def _last_text(node):
         found=_last_text(child)
         if found:return found
     return (node,'text') if node.text else None
+
+def _read_note_icons(samples):
+    """Check only a bounded set of repeated, unlabelled icon candidates offline."""
+    if not samples:
+        return {}
+    import pymupdf as fitz
+    from sota_folio.pdf.scanner import local_ocr
+    images = []
+    found = {}
+    with fitz.open() as doc:
+        for data in checked(samples):
+            try:
+                page = doc.new_page(width=200, height=120)
+                page.insert_image(fitz.Rect(60,20,140,100), stream=data)
+            except (ValueError, RuntimeError, fitz.mupdf.FzErrorBase):
+                continue
+            images.append((len(doc), data))
+        try:
+            rows = local_ocr(doc, [i for i,_ in images], 'zh-Hans-CN',
+                             minimum_characters=1, engine='paddle')
+        except (OSError, ValueError, RuntimeError, fitz.mupdf.FzErrorBase):
+            return {}
+        for i, data in images:
+            label = ''.join(row['text'] for row in rows.get(i, ())).strip()
+            if label in ('注','註','译','譯','注释','註釋','脚注','腳註') or label in ('?', '？', '※', '†', '‡'):
+                found[data] = label
+    return found
+
+
+def _join_note_runs(body, markers, stats):
+    """Boko wraps one interrupted paragraph in a div containing p, icon, p, ..."""
+    for box in list(body.iter()):
+        if tag(box) != 'div' or len(box) < 2:
+            continue
+        children = list(box)
+        def marker(node):
+            return node in markers or (tag(node) == 'a' and len(node) == 1
+                    and node[0] in markers and not (node.text or '').strip())
+        if not any(marker(n) for n in children) or not any(tag(n)=='p' for n in children):
+            continue
+        if any((n.tail or '').strip() or not marker(n) and (
+                tag(n)!='p' or re.search('heading|caption|title|verse', n.get('class',''), re.I)
+                or any(tag(el) in ('figure','table','div','math') for el in n.iter()))
+               for n in children) or (box.text or '').strip():
+            continue
+        # A div containing independent paragraphs is a section, not a single run.
+        if any(tag(a)==tag(b)=='p' for a,b in zip(children,children[1:])):
+            continue
+        box.tag = '{'+XHTML+'}p'
+        box.text = None
+        for i,n in enumerate(children):
+            n.tail = None
+            if tag(n)=='p':
+                n.tag = '{'+XHTML+'}span'
+                for attr in ('class','style'):
+                    n.attrib.pop(attr,None)
+                n.text = (n.text or '').lstrip()
+                if len(n):
+                    n[-1].tail = (n[-1].tail or '').rstrip()
+                else:
+                    n.text = n.text.rstrip()
+            elif i and tag(n)=='a' and n.get('href'):
+                prev = children[i-1]
+                if (len(prev) and tag(prev[-1])=='a' and not text(prev[-1]).strip()
+                        and prev[-1].get('href') == n.get('href')
+                        and all(tag(x) in ('a','span') and not x.get('id') and not x.get('name')
+                                for x in prev[-1].iter())):
+                    prev.remove(prev[-1])
+        stats['note_runs_joined'] = stats.get('note_runs_joined',0)+1
+
+
+def replace_note_icons(trees, files, stats, *, join=True, kfx=False):
+    """Replace small note graphics in prose while keeping links and anchors."""
+    from collections import Counter
+    from io import BytesIO
+    from PIL import Image
+    counts = Counter(reference(name, n.get('src','')) for name, tree in trees.items()
+                     for n in tree.iter() if tag(n) == 'img')
+    sizes = {}
+    unlabeled = Counter()
+    dimensions = Counter()
+    shape = {}
+    linked_icons = set()
+    for name, tree in checked(trees.items()):
+        linked_icons.update(files[src] for a in tree.iter() if tag(a)=='a' and '#' in a.get('href','')
+                            and not urlsplit(a.get('href')).scheme for child in a if tag(child)=='img'
+                            and (src:=reference(name, child.get('src',''))) in files)
+        for img in tree.iter():
+            if tag(img) != 'img' or not img.get('src'):
+                continue
+            src = reference(name, img.get('src'))
+            if src not in files:
+                continue
+            if src not in sizes:
+                try:
+                    with Image.open(BytesIO(files[src])) as image:
+                        sizes[src] = image.size
+                except (ValueError, OSError, Image.DecompressionBombError):
+                    sizes[src] = (0, 0)
+            w, h = sizes[src]
+            alt = (img.get('alt') or img.get('title') or '').strip()
+            if (6 <= max(w,h) <= 96 and .36*h <= w <= 1.45*h
+                    and (files[src] in linked_icons or alt in ('', '原书插图', '原書插圖', 'Original book illustration'))):
+                unlabeled[files[src]] += 1
+                dimensions[w, h] += 1
+                shape[files[src]] = (w, h)
+    def recurring(w, h):
+        # Rounding the same PDF icon can add or remove one pixel at either edge.
+        return sum(dimensions[x,y] for x in range(w-1,w+2) for y in range(h-1,h+2)) >= 3
+    guesses = {data: marker_symbol(data) for data in checked(unlabeled) if recurring(*shape[data])}
+    guesses.update(_read_note_icons([data for data, _ in unlabeled.most_common(16)
+                                     if not guesses.get(data) and (recurring(*shape[data]) or data in linked_icons)]))
+    removed = set()
+    for name, tree in checked(trees.items()):
+        body = tree.find('{*}body')
+        if body is None:
+            continue
+        # Some KFX readers export bare images directly between paragraph siblings.
+        wrapped = {}
+        for parent in list(body.iter()):
+            if tag(parent) not in ('body','section','div'):
+                continue
+            children = list(parent)
+            for i, node in enumerate(children[1:-1], 1):
+                if (tag(node) == 'img' and tag(children[i-1]) == tag(children[i+1]) == 'p'
+                        and not (node.tail or '').strip() and not (children[i-1].tail or '').strip()):
+                    src = reference(name, node.get('src',''))
+                    if src in sizes and (recurring(*sizes[src]) or node.get('alt') in INLINE_SYMBOLS):
+                        wrapper = ET.Element('{'+XHTML+'}figure')
+                        parent[i] = wrapper
+                        wrapper.append(node)
+                        wrapped[wrapper] = (parent, i, node)
+        parents = {child: node for node in body.iter() for child in node}
+        blocks = set()
+        markers = set()
+        for img in list(body.iter()):
+            if tag(img) != 'img' or not img.get('src'):
+                continue
+            src = reference(name, img.get('src'))
+            if src not in files:
+                continue
+            chain = []
+            node = img
+            while node in parents:
+                node = parents[node]
+                chain.append(node)
+            if any(tag(n) in ('nav','table','math','svg','code','pre','aside','figcaption')
+                   or re.search(r'equation|formula|mathml|cover', n.get('class',''), re.I) for n in [img]+chain):
+                continue
+            block = next((n for n in chain if tag(n) in ('p','figure','div')), None)
+            if block is None:
+                continue
+            alt = (img.get('alt') or img.get('title') or '').strip()
+            explicit = re.fullmatch(r'[\[（(]?(?:注|註|脚注|腳註|注释|註釋|footnote|endnote|note)[)）\]]?', alt, re.I)
+            reference_link = any(tag(n) == 'a' and '#' in n.get('href','')
+                                 and not urlsplit(n.get('href')).scheme for n in chain)
+            semantic = any(re.search(r'noteref|footnote|endnote|note[-_]?ref', ' '.join(
+                n.get(k,'') for k in ('role','class','{http://www.idpf.org/2007/ops}type')), re.I)
+                           for n in [img]+chain if n is not body)
+            w, h = sizes[src]
+            if not (6 <= max(w,h) <= 96 and .36*h <= w <= 1.45*h):
+                continue
+            generic = alt in ('', '原书插图', '原書插圖', 'Original book illustration')
+            symbol = alt if alt in INLINE_SYMBOLS else None
+            if generic or reference_link and not (symbol or explicit):
+                guess = guesses.get(files[src])
+                if guess in INLINE_SYMBOLS:
+                    symbol = guess
+                elif guess:
+                    explicit = alt = guess
+            note = explicit or (generic and semantic)
+            isolated = not text(block).strip()
+            repeated = counts[src] >= 3 or unlabeled[files[src]] >= 3
+            if not repeated and generic and recurring(w,h) and (note or symbol):
+                repeated = True
+            # Dimensions alone cannot establish that different glyphs mean the same thing.
+            if not (note or symbol or (generic and (repeated or reference_link))):
+                continue
+            if not isolated and re.search(r'[=+∑∫√<>]', text(block)) and not note:
+                continue
+            if not isolated and not (note or symbol):
+                # Existing inline images survive EPUB/KF8, but KFX splits the paragraph.
+                in_prose = tag(block) == 'p' and len(re.findall(r'[一-鿿A-Za-z]', text(block))) >= 3
+                if not (kfx and repeated and in_prose) and not re.search(
+                        r'display\s*:\s*block', img.get('style',''), re.I):
+                    continue
+            if isolated:
+                parent = parents.get(block)
+                if (not join or parent is None or any(tag(n) not in ('p','figure','div','a','span','sup','img')
+                                                       for n in block.iter())
+                        or sum(tag(n)=='img' for n in block.iter()) != 1):
+                    continue
+                pos = list(parent).index(block)
+                if not pos or tag(parent[pos-1]) != 'p' or not text(parent[pos-1]).strip():
+                    continue
+                if not note:
+                    # A centered ornament between complete paragraphs can be a section break.
+                    prev = text(parent[pos-1]).rstrip()
+                    following = parent[pos+1] if pos+1 < len(parent) else None
+                    if (following is None or tag(following) != 'p' or not text(following).strip()
+                            or re.search(r'[=+∑∫√<>]', prev + text(following))
+                            or re.search('heading|title|caption|verse|note', following.get('class',''), re.I)
+                            or len(prev) < 3 or re.search(r'[。！？.!?：:][”’」』）)]*$', prev)
+                            or (block.tail or '').strip() or (parent[pos-1].tail or '').strip()
+                            or not (repeated or reference_link or alt in INLINE_SYMBOLS)):
+                        continue
+                blocks.add(block)
+            if kfx and repeated and not (note or symbol):
+                symbol = '※'
+                stats['generic_markers'] = stats.get('generic_markers', 0) + 1
+            if not (note or symbol):
+                img.set('style', 'display:inline!important;height:1em!important;width:auto;vertical-align:middle')
+                stats['inline_graphics'] = stats.get('inline_graphics', 0) + 1
+                continue
+            chinese = re.search('[一-鿿]', alt or text(block)[:160] or text(parents[block])[:160])
+            label = symbol or ('('+alt+')' if alt in ('译','譯') else '(註)' if '註' in alt else '(注)' if chinese else '(note)')
+            ident = img.get('id')
+            img.tag = '{'+XHTML+'}span'
+            img.attrib.clear()
+            if ident:
+                img.set('id', ident)
+            img.text = label
+            markers.add(img)
+            removed.add(src)
+            key = 'inline_symbols' if symbol else 'inline_note_markers'
+            stats[key] = stats.get(key,0)+1
+        for wrapper, (parent, i, node) in wrapped.items():
+            if wrapper not in blocks:
+                parent[i] = node
+        if markers and join:
+            _join_note_runs(body, markers, stats)
+        # A previous converter may have put the icon alone between two paragraphs.
+        for block in reversed([n for n in body.iter() if n in blocks]):
+            parent = parents[block]
+            pos = list(parent).index(block)
+            left = parent[pos-1]
+            before = text(left).rstrip()
+            right = parent[pos+1] if pos+1 < len(parent) else None
+            parent.remove(block)
+            block.tag = '{'+XHTML+'}span'
+            for attr in ('class','style'):
+                block.attrib.pop(attr, None)
+            left.text = (left.text or '').rstrip() if not len(left) else left.text
+            if len(left):
+                left[-1].tail = (left[-1].tail or '').rstrip()
+            for n in block.iter():
+                if n.text and not n.text.strip():
+                    n.text = None
+                if n.tail and not n.tail.strip():
+                    n.tail = None
+            left.append(block)
+            stats['note_positions_estimated'] = stats.get('note_positions_estimated', 0) + 1
+            if (right is not None and tag(right)=='p' and not (block.tail or '').strip()
+                    and not re.search(r'[。！？.!?：:][”’」』）)]*$', before)
+                    and re.match(r'[一-鿿a-z，。、]' if not re.search(r'[（(][^）)]*$', before) else r'[一-鿿A-Za-z，。、]', text(right).lstrip())
+                    and not re.search(r'heading|title|caption|verse|note',right.get('class',''),re.I)
+                    and not any(tag(n) in ('img','table','math','br') for n in right.iter())):
+                parent.remove(right)
+                right.tag = '{'+XHTML+'}span'
+                for attr in ('class','style'):
+                    right.attrib.pop(attr, None)
+                if right.text:
+                    right.text = right.text.lstrip()
+                if re.search(r'[a-zA-Z]$', before):
+                    block.tail = ' '
+                left.append(right)
+                stats['paragraphs_joined'] = stats.get('paragraphs_joined',0)+1
+    return removed
+
 
 def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,stats=None,kept=(),marker=""):
     if stats is None:stats={}
@@ -259,7 +529,7 @@ def repair_symbols(tree, path, stats, warnings):
         warnings.append(f'{path}: marked {count} unknown symbol(s) with □. Check against the source ({codes}).')
 
 
-def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,fallback_title=None,kept=(),marker=""):
+def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,kept=(),marker=""):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src,dest=Path(source).resolve(),Path(destination).resolve()
@@ -320,6 +590,11 @@ def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,p
         keep_fonts=any(PRIVATE.search(text(t)) for t in trees.values())
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
         if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
+        removed_images = replace_note_icons(trees, files, stats, join=join, kfx=kfx)
+        if stats.get('generic_markers'):
+            warnings.append(f"Used ※ for {stats['generic_markers']} repeated small symbols that could not be identified. Compare with the source.")
+        if stats.get('note_positions_estimated'):
+            warnings.append(f"Check {stats['note_positions_estimated']} marker positions inferred from paragraph breaks. Convert the original PDF for precise placement.")
         if source_sections is not None:
             from sota_folio.convert.checks import source_section
             paths = {item.get("id"): reference(package_path, item.get("href", "")) for item in manifest}
@@ -327,7 +602,7 @@ def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,p
                 path = paths.get(ref.get("idref"))
                 if path in trees:
                     source_sections[path] = source_section(trees[path], promotions, kept, marker)
-        removed_images=set();remaining=set();empty_docs=set()
+        remaining=set();empty_docs=set()
         for name,tree in checked(trees.items()):
             before=stats.get('promotional_blocks_removed',0)
             removed_images.update(reference(name,url) for url in clean_tree(tree,reader=reader,join=join,promotions=promotions,kept=kept,marker=marker,keep_fonts=keep_fonts,stats=stats) if url)

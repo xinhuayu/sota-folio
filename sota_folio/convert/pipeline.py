@@ -6,7 +6,8 @@ import tempfile,shutil,json
 def convert_book(source,destination,config=None,force=False,*,defer_report=False):
  from sota_folio.convert.checks import preflight,save_conversion_report
  src,dest=Path(source).resolve(),Path(destination).resolve();cfg=dict(config or {})
- if src.suffix.lower() not in {'.pdf','.epub','.mobi','.azw3','.azw','.prc','.docx','.txt','.md','.markdown','.html','.htm'}:raise ValueError('Unsupported source format. Choose PDF, EPUB, MOBI/KF8, DOCX, TXT, Markdown or HTML.')
+ kfx_cleanup = src.suffix.lower()==dest.suffix.lower()=='.kfx' and cfg.get('clean_kfx_notes')
+ if not kfx_cleanup and src.suffix.lower() not in {'.pdf','.epub','.mobi','.azw3','.azw','.prc','.docx','.txt','.md','.markdown','.html','.htm'}:raise ValueError('Unsupported source format. Choose PDF, EPUB, MOBI/KF8, DOCX, TXT, Markdown or HTML.')
  if src==dest or dest.exists() and src.samefile(dest):raise ValueError('Keep the source book; choose a separate output filename.')
  if dest.suffix.lower() not in {'.epub','.azw3','.kfx','.html','.htm','.md','.markdown'}:raise ValueError('Choose EPUB, AZW3, KFX, HTML or Markdown output.')
  report={'source':str(src),'destination':str(dest),'preflight':{'issues':[]},'repairs':[]}
@@ -71,6 +72,12 @@ def _convert_book(src,dest,cfg,force,report):
  with staged_book(dest,force,warnings) as output,tempfile.TemporaryDirectory(prefix='ebook-pipeline-') as temp:
   work=Path(temp);raw=work/'source.epub'
   if src.suffix.lower()=='.epub':raw=src
+  elif src.suffix.lower()=='.kfx':
+   from sota_folio.convert.kfx.positions import repair_existing
+   repair_existing(src,output,work,report)
+   report.update(output=str(dest),output_bytes=output.stat().st_size,document_pipeline=True,warnings=warnings)
+   checkpoint()
+   return
   elif src.suffix.lower()=='.pdf':
    from sota_folio.pdf.converter import FIELDS
    report.update(convert(src,raw,{k:v for k,v in cfg.items() if k in FIELDS}))
@@ -86,7 +93,7 @@ def _convert_book(src,dest,cfg,force,report):
   kept=set()
   if src.suffix.lower()=='.pdf':
    kept={''.join(s[1].split()).casefold() for s in cfg.get('keep_marks',()) if len(s)>1 and s[0]=='text'}
-  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,source_sections=expected,fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,source_sections=expected,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
   report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))

@@ -1,8 +1,45 @@
 """Conservative OCR corrections using readings and evidence from this book only."""
 from collections import Counter
+import math
+
+import pymupdf as fitz
 import re
 
 from .text import pdf_lines
+
+
+def circled_marker(page, row, offset):
+    """Look for an ink ring at the OCR position, never infer one from 注 alone."""
+    text = row["text"]
+    widths = [1 if ord(ch) > 255 else .55 for ch in text]
+    cell = (row["right"] - row["x"]) / sum(widths)
+    if not 4 <= cell <= 60:
+        return False
+    x = row["x"] + cell * (sum(widths[:offset]) + .5)
+    y = (row["y"] + row["bottom"]) / 2
+    scale = 32 / cell
+    clip = fitz.Rect(x - cell*1.7, y - cell*1.3, x + cell*1.7, y + cell*1.3)
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csGRAY, alpha=False)
+    pixels = pix.samples
+    w, h = pix.width, pix.height
+    # Compare ink on the circumference with the surrounding paper. Require
+    # coverage in almost every direction so a square glyph does not qualify.
+    directions = [(math.cos(i*math.pi/16), math.sin(i*math.pi/16)) for i in range(32)]
+    for radius in range(13, 24):
+        rays = [tuple(round(a*r) + w*round(b*r) for r in (radius-1, radius, radius+1, radius+4))
+                for a, b in directions]
+        for cy in range(max(radius+5, round(y*scale)-pix.y-10), min(h-radius-4, round(y*scale)-pix.y+11), 2):
+            for cx in range(max(radius+5, round(x*scale)-pix.x-20), min(w-radius-4, round(x*scale)-pix.x+21), 2):
+                center = cx + cy*w
+                misses = 0
+                for a,b,c,d in rays:
+                    if pixels[center+d] - min(pixels[center+a], pixels[center+b], pixels[center+c]) < 40:
+                        misses += 1
+                        if misses > 4:
+                            break
+                else:
+                    return True
+    return False
 
 
 def reviewed_lines(pages, profile, digest):

@@ -52,7 +52,10 @@ class CleanTab(ScrollFrame):
                        "Repair links and covers, remove embedded fonts and ads, and join broken paragraphs. "
                        "Save separate EPUB copies.")
         epub.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
-        ttk.Button(epub, text="Clean EPUBs…", command=self.repair_epubs).grid(row=1, column=0, sticky="w")
+        actions = ttk.Frame(epub)
+        actions.grid(row=1, column=0, sticky="w")
+        ttk.Button(actions, text="Clean EPUBs…", command=self.repair_epubs).pack(side="left")
+        ttk.Button(actions, text="Repair KFX markers…", command=self.repair_kfx_notes).pack(side="left", padx=gap)
         wrapped(epub, "To remove only a repeated line, enter its exact text. Leave it blank for common "
                 "download notices.").grid(row=2, column=0, sticky="ew", pady=gap)
         row = ttk.Frame(epub)
@@ -125,6 +128,19 @@ class CleanTab(ScrollFrame):
             return convert_book(source, target)
 
         self.app.run_tool(inputs, repair, "Cleaning EPUBs")
+
+    def repair_kfx_notes(self):
+        inputs, folder = self._choose("", "kfx")
+        if not inputs:
+            return
+
+        def repair(source):
+            from sota_folio.convert.pipeline import convert_book
+            target = available_output(Path(folder), source.stem, ".kfx", label="cleaned")
+            return convert_book(source, target, {"clean_kfx_notes": True, "remove_watermark": False,
+                                                "reader_formatting": False, "optimize_images": False})
+
+        self.app.run_tool(inputs, repair, "Repairing KFX markers")
 
     def clean_epubs(self):
         marker, suffix = self.marker.get(), ".azw3" if self.as_azw3.get() else ".epub"

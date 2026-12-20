@@ -425,6 +425,7 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
                 if (retry_missing < missing and len(details["spine"]) == len(retry_details["spine"])
                         and _retry_contents_match(generated, retry_book, work)):
                     recovered = missing.total() - retry_missing.total()
+                    prepared = retry_source
                     generated, details, actual_entries, missing = retry_book, retry_details, retry_entries, retry_missing
                     link_warnings = retry_warnings
     result = {
@@ -464,6 +465,11 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         )
     except (ValueError, OSError, KeyError, AttributeError, ET.ParseError) as error:
         navigation["issues"] = ["Could not check the saved KFX reading order and links: " + str(error)]
+    from .positions import check_positions, preview_trees
+    try:
+        navigation.update(check_positions(generated, preview_trees(roundtrip), prepared=prepared))
+    except (ValueError, OSError, KeyError, IndexError, TypeError, ET.ParseError, BadZipFile) as error:
+        navigation["issues"].append("Could not verify native KFX link positions: " + str(error))
     if svg_warning:
         navigation["issues"].append(svg_warning)
     result["navigation"] = navigation

@@ -68,7 +68,7 @@ class Rich(str):
         return value
 
 
-TAGS = ("a", "strong", "em", "sup", "sub")
+TAGS = ("a", "strong", "em", "sup", "sub", "icon")
 
 
 def _marks(text):
@@ -116,6 +116,10 @@ def markup(text, plain=()):
             if first >= last:
                 continue
             out.append(write(at, first, tags[1:]))
+            if tags[0] == "icon":
+                out.append(f'<img src="{html.escape(target)}" alt="" class="inline-marker" style="display:inline!important;height:1em!important;width:auto;vertical-align:middle"/>')
+                at = last
+                continue
             href = f' href="{html.escape(target)}"' if target else ""
             out.append(f"<{tags[0]}{href}>{write(first, last, tags[1:])}</{tags[0]}>")
             at = last

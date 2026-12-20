@@ -283,6 +283,148 @@ class TextAccuracy(unittest.TestCase):
         self.assertEqual(changes, [dict(page=1, rule="Speaker", before="李眀", after="李明")])
         self.assertIn("PDF page 1 · Speaker · 李眀 → 李明", conversion_summary(report))
 
+    def test_small_repeated_markers_use_prose_context(self):
+        from sota_folio.convert.epub.cleanup import replace_note_icons, text
+        from unittest.mock import patch
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        from sota_folio.images import marker_symbol
+        files = {}
+        for i in range(3):
+            image = Image.new("RGB", (32,32), "white")
+            draw = ImageDraw.Draw(image)
+            if not i:
+                draw.polygon([(0,31),(16,0),(31,31)], fill="black")
+            elif i == 1:
+                draw.line([(1,31),(18,0),(22,26),(30,2)], fill="black", width=3)
+            else:
+                draw.ellipse((0,0,31,31), outline="black", width=3)
+            buf = BytesIO()
+            image.save(buf, "PNG")
+            files[str(i)] = buf.getvalue()
+        self.assertEqual([marker_symbol(data) for data in files.values()], ["▲", None, "○"])
+        broken = '<p>这里是正文</p><img src="0"/><p>应当继续。</p>'
+        unknown = '<p>另一个符号</p><figure><img src="1"/></figure><p>接着读。</p>'
+        ornament = '<p>第一节结束。</p><figure><img src="2"/></figure><p>第二节</p>'
+        for kfx in (False, True):
+            tree = ET.fromstring("<html><body>" + (broken + unknown + ornament)*3 + "</body></html>")
+            stats = {}
+            with patch("sota_folio.convert.epub.cleanup._read_note_icons", return_value={}):
+                replace_note_icons({"x.xhtml":tree}, files, stats, kfx=kfx)
+            self.assertEqual(text(tree).count("正文▲应当继续"), 3)
+            self.assertEqual(text(tree).count("※"), 3 if kfx else 0)
+            self.assertEqual(len(tree.findall(".//figure")), 3)
+            self.assertEqual(stats["paragraphs_joined"], 6)
+            self.assertEqual(len(tree.findall(".//img")), 3 if kfx else 6)
+
+    def test_note_images_preserve_links_and_skip_math(self):
+        from sota_folio.convert.epub.cleanup import replace_note_icons, text
+        from unittest.mock import patch
+        from io import BytesIO
+        from PIL import Image
+        files = {}
+        for i, size in enumerate(((45,46), (46,45), (46,46))):
+            buf = BytesIO()
+            Image.new("RGB", size, "white").save(buf, "PNG")
+            files[str(i)] = buf.getvalue()
+        tree = ET.fromstring('<html><body><p>需要</p><figure><img src="0"/></figure>'
+                             '<p id="target">连接<a href="#target"><img src="1" alt="注"/></a>结束</p>'
+                             '<p>正文<img src="1"/>继续<img src="2"/></p>'
+                             '<p class="equation"><img src="0" alt="注"/></p></body></html>')
+        stats = {}
+        with patch("sota_folio.convert.epub.cleanup._read_note_icons",
+                   side_effect=lambda samples: {data:"注" for data in samples}):
+            replace_note_icons({"book.xhtml": tree}, files, stats)
+        self.assertEqual(text(tree.find("body/p")), "需要(注)连接(注)结束")
+        self.assertEqual(tree.find(".//a").get("href"), "#target")
+        self.assertIsNotNone(tree.find(".//*[@id='target']"))
+        self.assertEqual(len(tree.findall(".//img")), 1)
+        self.assertEqual(stats["note_positions_estimated"], 1)
+
+    def test_native_target_offsets_and_wrong_in_range_position(self):
+        from sota_folio.convert.kfx.positions import destloc, compare_source, X
+        from zipfile import ZipFile
+        from io import BytesIO
+        loc = {7:("c.xhtml",0,"甲乙丙")}
+        self.assertEqual(destloc(7,3,{7:"甲 乙丙"},loc),("c.xhtml",2))
+        with self.assertRaises(ValueError):
+            destloc(7,7,{7:"甲 乙丙"},loc)
+        buf=BytesIO()
+        xml=f'<html xmlns="{X[1:-1]}"><body><p><a href="#n">甲</a>乙<span id="n">丙</span></p></body></html>'
+        with ZipFile(buf,"w") as z:
+            z.writestr("META-INF/container.xml",'<container><rootfile full-path="package.opf"/></container>')
+            z.writestr("package.opf",'<package><manifest><item id="c" href="ch.xhtml"/></manifest><spine><itemref idref="c"/></spine></package>')
+            z.writestr("ch.xhtml",xml)
+        trees={"c.xhtml":ET.fromstring(xml)}
+        self.assertEqual(compare_source(buf,trees,["a1"],{"a1":("c.xhtml",2)}),1)
+        with self.assertRaisesRegex(ValueError,"position differs"):
+            compare_source(buf,trees,["a1"],{"a1":("c.xhtml",1)})
+
+    def test_kfx_mixed_note_run_keeps_target_and_translation(self):
+        from sota_folio.convert.epub.cleanup import replace_note_icons, text
+        from unittest.mock import patch
+        from io import BytesIO
+        from PIL import Image
+        buf=BytesIO()
+        Image.new("RGB",(40,40),"white").save(buf,"PNG")
+        tree=ET.fromstring('<html><body><div id="run"><p>前文<a href="#n"><span/></a></p>'
+                           '<a href="#n"><img id="7" src="e0" alt="译者注：解释"/></a>'
+                           '<p id="8">后文</p></div><p id="n">解释</p></body></html>')
+        stats={}
+        with patch("sota_folio.convert.epub.cleanup._read_note_icons",
+                   side_effect=lambda samples:{data:"译" for data in samples}):
+            replace_note_icons({"c.xhtml":tree},{"e0":buf.getvalue()},stats)
+        self.assertEqual(text(tree.find(".//*[@id='run']")),"前文(译)后文")
+        self.assertEqual([a.get("href") for a in tree.iter("a")],["#n"])
+        self.assertEqual({n.get("id") for n in tree.iter() if n.get("id")},{"run","7","8","n"})
+        self.assertEqual(stats["note_runs_joined"],1)
+
+    def test_ocr_note_requires_visible_ring(self):
+        from sota_folio.pdf.scan_proof import circled_marker
+        with pdf.open() as doc:
+            page = doc.new_page()
+            row = dict(x=100, right=140, y=100, bottom=120, text="关注")
+            page.insert_text((100,118), "关注", fontname="china-s", fontsize=19)
+            self.assertFalse(circled_marker(page, row, 1))
+            page.draw_circle((130,110), 11, width=1.5)
+            self.assertTrue(circled_marker(page, row, 1))
+
+    def test_inline_linked_square_survives_as_text(self):
+        doc = pdf.open()
+        for _ in range(3):
+            doc.new_page()
+        pix = pdf.Pixmap(pdf.csRGB, pdf.IRect(0, 0, 24, 24), False)
+        pix.clear_with(50)
+        for i, page in enumerate(doc):
+            for n in range(10):
+                page.insert_text((55, 90+20*n), f"The survey on page {i+1} included a group of {n+10} people.")
+            page.insert_text((55, 340), "这是需要连接的正文", fontname="china-s", fontsize=15)
+            rect = pdf.Rect(190, 325, 208, 343)
+            page.insert_image(rect, pixmap=pix)
+            page.insert_link(dict(kind=pdf.LINK_GOTO, page=2, **{"from": rect}))
+            page.insert_text((208, 340), "应当继续同一个段落。", fontname="china-s", fontsize=15)
+        report = self.convert(doc, ocr_language="zh-Hans-CN")
+        self.assertEqual(sum(report["inline_note_markers"].values()), 3)
+        self.assertEqual(self.body().count("正文■应当继续"), 3)
+        self.assertNotIn("<figure", self.body())
+
+    def test_repeated_marker_requires_prose_context(self):
+        from sota_folio.pdf.converter import place_note_markers
+        def line(text):
+            return dict(x=55, right=200, y=100, bottom=116, size=15, text=text)
+        for text, linked, count, expected in (
+            ("这是一段完整的正文。", False, 4, True),
+            ("这是一段完整的正文。", False, 1, False),
+            ("x = y + z", False, 20, False),
+            ("这是一段完整的正文。", True, 4, True),
+        ):
+            rows = [line(text)]
+            rect = pdf.Rect(55, 122, 73, 140) if linked else pdf.Rect(200, 99, 218, 117)
+            placed = set()
+            place_note_markers(rows, {0: (rect, linked, 1)}, {1: count}, "(注)", placed)
+            self.assertEqual(bool(placed), expected)
+            self.assertEqual(rows[0]["text"], text + ("(注)" if expected else ""))
+
     def test_raised_note_numbers_and_volume_continuations(self):
         doc = pdf.open()
         for raised in (True, False):

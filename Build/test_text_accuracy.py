@@ -253,6 +253,45 @@ class TextAccuracy(unittest.TestCase):
         self.assertFalse(missing_prose_line(lines, "".join(lines)))
         self.assertFalse(missing_prose_line(lines, lines[0] + "otherwords" + lines[2]))
 
+    def test_wrapped_page_notes_keep_separate_references(self):
+        doc = pdf.open()
+        for i in range(2):
+            page = doc.new_page()
+            for j in range(34):
+                page.insert_text((55, 80 + 17*j), f"The participants reported {100*i+j} survey results from a district within the region.")
+            if not i:
+                for k, line in enumerate((
+                    "1. Smith, A long title about surveys and methods, with a discussion of indepen-",
+                    "dent samples and their weights in national studies of health and illness, and",
+                    "a third line closing the same note.",
+                    "2. Another study of health and illness.",
+                )):
+                    page.insert_text((55, 725 + 12*k), line, fontsize=8)
+        self.convert(doc, ocr_language="en-US")
+        notes = re.findall(r'<p class="note"[^>]*>(.*?)</p>', self.body())
+        self.assertEqual(len(notes), 2)
+        self.assertIn("independent samples", notes[0])
+        self.assertIn("and a third line", notes[0])
+        self.assertTrue(notes[1].startswith("2. Another"))
+
+    def test_variable_stamps_and_missing_chapters(self):
+        from sota_folio.books import things_to_check
+        from sota_folio.marks import notice_key
+        doc = pdf.open()
+        for i in range(6):
+            page = doc.new_page()
+            for j in range(12):
+                page.insert_text((55, 80 + 17*j), f"Responses from group {i} included {j} examples of this pattern.")
+            page.insert_text((55, 787), f"Downloaded from https://stamps.example.net on 12 May 2024 10:0{i}", fontsize=9)
+        report = self.convert(doc, ocr_language="en-US")
+        self.assertNotIn("stamps.example.net", self.words())
+        self.assertEqual(len(report["download_lines_removed"]), 6)
+        self.assertEqual(report["heading_source"], "fallback")
+        self.assertTrue(any("No chapters were found" in c.text for c in things_to_check(report)))
+        prefix = "Downloaded from https://example.org/"
+        self.assertEqual(notice_key(prefix + "A?q=X on 12 May 2024"), prefix + "A?q=X")
+        self.assertNotEqual(notice_key(prefix + "A?q=x"), notice_key(prefix + "A?q=X"))
+
     def test_scan_excerpt_keeps_notes_after_continuation(self):
         from unittest.mock import patch
         from sota_folio.pdf import converter
@@ -363,6 +402,8 @@ class TextAccuracy(unittest.TestCase):
     def test_scan_units_dates_names(self):
         fix = pdf_text.repair_scan_text
         self.assertEqual(fix("从12.5%0到20％0，增长4%。"), "从12.5‰到20‰，增长4%。")
+        for name in ("(Edward FitzGerald, 1809-1883)", "(Juan DelaCruz, 1815-1891)"):
+            self.assertEqual(fix(name), name)
         self.assertEqual(fix("（JohnSmith，1820一1899）"), "（John Smith，1820—1899）")
         self.assertEqual(fix("统计期为1980一", "1990年。"), "统计期为1980—")
         for sample in ("50%0.5", "20%01", "2020一共有三项", "10%到15%", "OpenSource", "（OpenSource）"):

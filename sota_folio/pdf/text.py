@@ -197,6 +197,8 @@ def repair_scan_text(text, following=""):
                   year, text + "\n" + following[:5])[:boundary]
     # Restrict missing spaces to parenthesized biographical names with dates.
     def name(m):
+        if " " in m[0].strip():
+            return m[0]
         return re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z]{2,})", " ", m[0])
     return re.sub(r"[(（][A-Z][A-Za-z .'-]{4,70}(?=[，,]\s*\d{3,4}[-—–])", name, text)
 

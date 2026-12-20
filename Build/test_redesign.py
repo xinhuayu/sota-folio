@@ -344,9 +344,10 @@ term changes indepe-</p><p>ndently.</p>
             self.assertFalse(report["ocr_no_text"])
 
     def test_report_custom_paths(self):
-        for path in ("/srv/shared/Research/Book.pdf", "/custom/data/file", "file:///home/user/file"):
+        for path in ("/srv/shared/Research/Book.pdf", "/custom/data/file", "/My Books/private.pdf", "file:///home/user/file"):
             self.assertEqual(without_personal_paths("Unable to open " + path), "Unable to open [local path]")
-        for text in ("War / Peace", "OEBPS/Images/a.jpg", "https://example.org/a/b"):
+        for text in ("pronounced /kat.o/ in the north and then more text", "See /2.5 mg and/or 3",
+                     "War / Peace", "OEBPS/Images/a.jpg", "https://example.org/a/b"):
             self.assertEqual(without_personal_paths(text), text)
 
     def test_result_layout(self):
@@ -366,7 +367,13 @@ term changes indepe-</p><p>ndently.</p>
         self.assertTrue(short.endswith("2026.epub"))
         self.assertEqual(app.fit_name(name, 500, len), name)
         checks = books.things_to_check(dict(download_lines_removed={1: 1}, margin_cleanup_pages=[1, 3]))
-        self.assertEqual([c.pages for c in checks], [(1,), (1, 3)])
+        self.assertEqual([c.pages for c in checks], [(1,)])
+
+    def test_margin_cleanup_is_in_details_only(self):
+        from sota_folio.summary import conversion_summary
+        report = dict(margin_cleanup_pages=[1, 3], output_bytes=1024)
+        self.assertEqual(books.things_to_check(report), [])
+        self.assertIn("Running headers or page numbers removed on PDF pages 1, 3", conversion_summary(report))
 
     def test_total_ocr_failure(self):
         import subprocess

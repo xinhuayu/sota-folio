@@ -18,7 +18,7 @@ _WHEN = r"(?:download(?:ed)?\s+(?:date|time|on|at)|下载(?:日期|时间))\s*[:
 DATE_LINE = re.compile(rf"(?:(?:date|日期)\s*[:：]\s*)?{_DATE}", re.I)
 DOWNLOAD_DATE = re.compile(_WHEN + _DATE, re.I)
 DOWNLOAD_LINE = re.compile(
-    rf"{_DOWNLOAD}{_HOST}(?:/\S*)?(?:[\s,|·-]+(?:(?:on|at)\s+|{_WHEN})?{_DATE})?", re.I)
+    rf"(?P<link>{_DOWNLOAD}{_HOST}(?:/\S*)?)(?:[\s,|·-]+(?:(?:on|at)\s+|{_WHEN})?{_DATE})?", re.I)
 ROOT_NOTICE = re.compile(rf"{_DOWNLOAD}{_HOST}/?", re.I)
 
 
@@ -30,6 +30,17 @@ def notice(value, *, margin=False):
     return bool(SITE_LINE.fullmatch(line) or DOWNLOAD_DATE.fullmatch(line)
                 or ROOT_NOTICE.fullmatch(line) or DOWNLOAD_LINE.fullmatch(line)
                 and (margin or re.search(rf"[\s,|·-]{_DATE}$", line, re.I)))
+
+
+def notice_key(value):
+    """Compare complete download links, ignoring only recognized stamp dates."""
+    line = " ".join(value.split())
+    match = DOWNLOAD_LINE.fullmatch(line)
+    if match:
+        return match["link"]
+    if DOWNLOAD_DATE.fullmatch(line):
+        return re.match(_WHEN, line, re.I)[0].strip()
+    return line
 
 
 def notice_site(value):

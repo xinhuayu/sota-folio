@@ -28,7 +28,7 @@ from sota_folio.convert.epub.repair import clean_xml_text
 from sota_folio.convert.epub.structure import XHTML, validate_epub, xhtml
 from sota_folio.filenames import source_stem
 from sota_folio.files import staged_book
-from sota_folio.marks import DATE_LINE, DOWNLOAD_DATE, exact_match, known_notice, notice, stamp_date
+from sota_folio.marks import DATE_LINE, DOWNLOAD_DATE, exact_match, known_notice, notice, notice_key, stamp_date
 from .illustrations import caption_kind, line_rect, picture_credits, prose_line, scan_illustrations, source_notes
 from .scanner import (
     OcrFailed, OcrLanguageUnavailable, confident_blank_scan, layout_sensitive_scan, local_ocr,
@@ -845,7 +845,7 @@ def repeated_notices(doc, cfg):
                 continue
             for row in rows:
                 if notice(row["text"], margin=True) and in_outer_margin(row, page):
-                    found[" ".join(row["text"].split())].add(number)
+                    found[notice_key(row["text"])].add(number)
         cfg["_repeated_notices"] = {stamp for stamp, numbers in found.items() if len(numbers) >= 3}
     return cfg["_repeated_notices"]
 
@@ -857,7 +857,7 @@ def margin_download(row, page, cfg):
     if not cfg.get("remove_watermark", True) or not notice(row["text"], margin=True):
         return False
     return in_outer_margin(row, page) and (
-        known_notice(row["text"]) or " ".join(row["text"].split()) in repeated_notices(page.parent, cfg))
+        known_notice(row["text"]) or notice_key(row["text"]) in repeated_notices(page.parent, cfg))
 
 
 def notice_rows(rows, page, cfg):
@@ -1378,6 +1378,33 @@ def recurring_folios(doc, pages, cfg):
     return result
 
 
+NOTE_START = re.compile(r"^(?:[①-⑳⁰¹²³⁴⁵⁶⁷⁸⁹*†‡]|\[\d{1,3}\]|[（(]\d{1,3}[）)]|\d{1,3}[.)、]?\s+)")
+
+
+def join_note_rows(events, note_ids, gutter, english, vocabulary, kept):
+    """Join consecutive note lines in reading order without modifying the source map."""
+    pending = None
+    for event in events:
+        _, kind, row, x0, x1 = event
+        note = kind == "line" and (row.get("note") or id(row) in note_ids)
+        if pending:
+            if (note and not NOTE_START.match(row["text"].strip())
+                    and column_side(x0, x1, gutter) == column_side(*pending[3:], gutter)):
+                first = pending[2]
+                first["text"] = join_text(first["text"], row["text"], english, vocabulary, kept)
+                first["wingdings_markers_replaced"] = (first.get("wingdings_markers_replaced", 0)
+                                                       + row.get("wingdings_markers_replaced", 0))
+                continue
+            yield pending
+            pending = None
+        if note:
+            pending = (event[0], kind, dict(row, note=True), x0, x1)
+        else:
+            yield event
+    if pending:
+        yield pending
+
+
 def footnote_rows(page, lines, consumed, cfg):
     """Only remove a separated, small-print note block below the prose."""
     rows = sorted((r for r in lines if id(r) not in consumed), key=lambda r: r["y"])
@@ -1393,7 +1420,6 @@ def footnote_rows(page, lines, consumed, cfg):
     if not sizes or not cfg.get("remove_footnotes", False):
         return set()
     body = sizes.most_common(1)[0][0]
-    marker = re.compile(r"^(?:[①-⑳⁰¹²³⁴⁵⁶⁷⁸⁹*†‡]|\[\d{1,3}\]|[（(]\d{1,3}[）)]|\d{1,3}[.)、]?\s+)")
     for i, row in enumerate(rows):
         # OCR rectangles measure the ink, so a circled marker can look
         # nearly as tall as body type even in a smaller note.
@@ -1421,7 +1447,7 @@ def footnote_rows(page, lines, consumed, cfg):
                or b["y"] - a["bottom"] > body * 1.6
                for a, b in zip(block, block[1:])):
             continue
-        if row.get("note") or marker.match(row["text"].strip()) or any(
+        if row.get("note") or NOTE_START.match(row["text"].strip()) or any(
                 .10 * page.rect.width <= d["rect"].width <= .36 * page.rect.width
                 and d["rect"].height <= 2 and rows[i-1]["bottom"] < d["rect"].y0 < row["y"]
                 for d in page.get_drawings()):
@@ -2153,6 +2179,7 @@ def find_headings(doc, cfg, pages, warnings):
     headings = [h for h in headings if h["page"] in pages]
     if not headings and pages and not cfg.get("chapters"):
         cfg["_heading_source"] = "fallback"
+        warnings.append("No chapters were found. The contents list has one entry.")
         label = "Main text" if english else "正文"
         headings.append(dict(level=1, title=label, page=min(pages), synthetic=True))
     elif headings and infer_titles:
@@ -3123,7 +3150,9 @@ def _write_pdf_epub(src, working, output, cfg):
                 else max(max(samples), page.rect.width * 0.7)
                 for side, samples in widths.items()
             }
-            for _, kind, value, x0, x1 in reading_order(events, gutter):
+            ordered = join_note_rows(reading_order(events, gutter), note_ids, gutter,
+                                     english, vocabulary, kept_hyphens)
+            for _, kind, value, x0, x1 in ordered:
                 if kind == "heading":
                     heading(value)
                     continue

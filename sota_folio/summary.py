@@ -83,6 +83,8 @@ def conversion_summary(report):
             f"\n{skipped} redundant page scans skipped · "
             f"{image_only} image-only pages retained"
         )
+    if pages := report.get("margin_cleanup_pages"):
+        summary += "\nRunning headers or page numbers removed on PDF pages " + ", ".join(map(str, pages))
     if marks := report.get("download_lines_removed"):
         summary += f"\nRemoved {sum(marks.values())} watermark or download lines on {len(marks)} pages"
         summary += removed_text(report.get("removed_notice_text"))

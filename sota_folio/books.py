@@ -324,16 +324,13 @@ def things_to_check(report):
     if report.get("status") == "needs review" and not report.get("ocr_no_text"):
         found.append(Check("The saved book did not pass every check. Open it before copying it to a Kindle."))
     cleanup = report.get("pdf_cleanup") or {}
-    # Group routine removals by kind. Keep the full page list for comparison.
-    for label, numbers in (("Watermarks or download lines", set(cleanup.get("removed_pages", ())) |
-                             {int(p) for p in report.get("download_lines_removed", {})}),
-                           ("Running headers or page numbers", report.get("margin_cleanup_pages", ()))):
-        if numbers:
-            pages = tuple(sorted(numbers))
-            where = ", ".join(map(str, pages[:6]))
-            if len(pages) > 6:
-                where += f" and {len(pages) - 6} more"
-            found.append(Check(f"{label} removed on PDF page{'s' if len(pages) > 1 else ''} {where}.", pages))
+    removed = set(cleanup.get("removed_pages", ())) | {int(p) for p in report.get("download_lines_removed", {})}
+    if removed:
+        pages = tuple(sorted(removed))
+        where = ", ".join(map(str, pages[:6]))
+        if len(pages) > 6:
+            where += f" and {len(pages) - 6} more"
+        found.append(Check(f"Watermarks or download lines removed on PDF page{'s' if len(pages) > 1 else ''} {where}.", pages))
     left = (cleanup.get("candidates") or 0) - len(cleanup.get("selected") or ()) - (cleanup.get("declined") or 0)
     if left > 0 and cleanup.get("status") in ("unchanged", "verified"):
         # A repeated heading is found the same way, so do not call it a watermark.

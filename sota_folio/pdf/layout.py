@@ -73,7 +73,7 @@ def edge_text(doc, pages, cfg, ignored):
     for p in sorted(pages):
         page = doc[p - 1]
         height = page.rect.height
-        raw = cfg.get("_ocr_lines", {}).get(p)
+        raw = cfg.get("_ocr_lines", {}).get(p, cfg.get("_scan_rows", {}).get(p))
         lines = [l for l in (pdf_lines(page) if raw is None else raw) if l["text"] and not ignored(l, page)]
         rows[p] = lines
         for line in lines:

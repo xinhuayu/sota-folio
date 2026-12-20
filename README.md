@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.5
+# Sōta Folio 1.3.6
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,6 +12,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
+- **Cleaner English scans in 1.3.6.** The converter checks embedded OCR and newly recognized text for stray pen marks, misread parentheses and missing spaces. It compares suspect page numbers with nearby pages and lets reviewers exclude individual scan fragments from the same PDF.
 - **A redesigned workspace** groups conversion, cleanup, compression and reading into four tabs. Set options per book, stop after the current book or cancel a batch.
 - **Better scanned books** use repeated text to check uncertain Chinese OCR, recover missing contents links from printed headings and avoid duplicated headings. Black-and-white drawings can keep their original pixels in compact PNGs.
 - **More readable tables and figures** separate neighboring illustrations and keep captions and labels with the image. If the crop would split a chart, the converter can keep the page intact.
@@ -103,7 +104,8 @@ OCR runs offline. Optional AI review is a separate step that requires a key and 
 
 - **Recover text from scans.** Use offline PaddleOCR v6 to recognize scanned pages. Sōta Folio reconstructs reading order, joins broken paragraphs and words, and removes repeated page headings and page numbers.
 - **Keep scanned diagrams compact.** For single-image black-and-white scans, the converter crops on the original pixel grid when possible. It checks the rendered pixels before saving a one-bit PNG so gray shading and colored annotations survive. The conversion report counts these crops and records supported Chinese OCR corrections at line breaks. Unresolved wording is flagged for review.
-- **Reuse reviewed OCR lines in scripts.** The optional PDF configuration field `reviewed_ocr` accepts a `pdf_sha256` digest and a `lines` list. Each entry needs a one-based physical PDF `page`, the complete OCR line `before` and its corrected text `after`. The converter rejects a different PDF and skips ambiguous or missing lines. Keep correction files private because they contain source text.
+- **Clean annotated English scans.** Sōta Folio checks both invisible PDF text layers and freshly recognized prose for stray marks and broken punctuation. It checks garbled page numbers in the embedded layer against nearby pages. In automatic mode with pictures enabled, very faint sheets with fragmented text can be retained as images. Check the conversion report for changes and review ambiguous handwriting against the scan.
+- **Reuse reviewed OCR lines in scripts.** The optional PDF configuration field `reviewed_ocr` accepts a `pdf_sha256` digest and a `lines` list. Each entry needs a one-based physical PDF `page`, the complete OCR line `before` and its corrected text `after`. The converter rejects a different PDF and skips ambiguous or missing lines. For a verified stray scan crop, the same profile can include an optional `omit_fragments` list of objects with `page` and `box` (left, top, right, bottom in PDF points). Only unique, exact crop matches up to 3,000 square points are eligible. Unmatched requests are reported for review. Keep correction files private because they contain source text.
 - **Recover missing contents links.** For Chinese books with no useful PDF bookmarks, Sōta Folio can match entries in the printed contents to headings and page numbers in the text. It accounts for unnumbered dividers and repeated section names. Check the report for entries it could not place.
 - **Preserve book layouts.** For PDFs without bookmarks, Sōta Folio can recognize numbered English chapter headings even when the letters are spaced apart. It groups hanging index entries by column and renders rotated tables and diagrams with their labels as a single image. Text inside these images stays fixed when you resize the surrounding paragraphs.
 - **Keep the meaning of printed text.** For PDFs with a digital text layer, raised and lowered characters (10⁵, H₂O), italics, bold and web links carry over. Pages with up to five text columns are read column by column, and aligned tables without ruled lines stay as pictures. A hyphen at a line end is kept when the book or the two words suggest a compound, such as “evidence-based”. The conversion report lists those choices under `line_end_hyphens_kept` and names pages where text at the page edge was left out.

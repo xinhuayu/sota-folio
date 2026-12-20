@@ -1124,7 +1124,9 @@ def page_lines(page, cfg, *, notes=None):
     lines = []
     rows = raw
     if raw is None:
-        rows = join_heading_initials(list(pdf_lines(page, split_initial=True)), top, bottom, page, cfg)
+        embedded = cfg.get("_scan_rows", {}).get(page.number + 1)
+        rows = join_heading_initials([r.copy() for r in embedded] if embedded is not None else
+                                     list(pdf_lines(page, split_initial=True)), top, bottom, page, cfg)
     discarded = notice_rows(rows, page, cfg)
     if discarded and "_removed_notices" in cfg:
         cfg["_removed_notices"][page.number + 1] = len(discarded)
@@ -1272,7 +1274,12 @@ def page_lines(page, cfg, *, notes=None):
                 elif not plain and raw is None and (attached := attach_script(last, line)):
                     last["text"] = attached
                 else:
-                    last["text"] = join_text(last["text"], line["text"])
+                    # A pen stroke can split a single printed line at a sentence boundary.
+                    sentence_gap = (plain and cfg.get("ocr_language", "").lower().startswith("en")
+                                    and line["x"] - last["right"] >= .25 * line["size"]
+                                    and re.search(r"[a-z]{2,}[.!?]$", last["text"])
+                                    and re.match(r"[A-Z][a-z]+", line["text"]))
+                    last["text"] = join_text(last["text"], line["text"], bool(sentence_gap))
                 if count := line.get("wingdings_markers_replaced"):
                     last["wingdings_markers_replaced"] = last.get("wingdings_markers_replaced", 0) + count
                 if count := line.get("pdf_font_codes_repaired"):
@@ -2610,13 +2617,34 @@ def _write_pdf_epub(src, working, output, cfg):
             p for p in layout_image_pages
             if sum(prose_line(row, doc[p - 1].rect.width) for row in pdf_lines(doc[p - 1])) >= 2
         }
-        layout_rotations = {p: scan_table_rotation(doc[p - 1]) for p in layout_image_pages}
-        for p in sorted(layout_image_pages):
+        # A user-selected full scan already contains every image and label.
+        whole_scans = {region["page"] for region in cfg.get("figure_regions", [])
+                       if region["page"] in pages and cfg.get("images", "retain") == "retain"
+                       and doc[region["page"]-1].rect in fitz.Rect(region["box"])
+                       and any(scan_background(doc[region["page"]-1], image)
+                               for image in doc[region["page"]-1].get_image_info())}
+        layout_image_pages.update(whole_scans)
+        layout_text_candidates.difference_update(whole_scans)
+        layout_rotations = {p: scan_table_rotation(doc[p - 1]) for p in layout_image_pages - whole_scans}
+        for p in sorted(layout_rotations):
             if (not layout_rotations[p] and layout_rotations.get(p - 1) == 90
                     and not any(re.match(r"^Table\s+[A-Z0-9]\b", row["text"], re.I)
                                 for row in pdf_lines(doc[p - 1]))):
                 layout_rotations[p] = 90
         cfg["_layout_image_pages"] = layout_image_pages
+        english_scans = ocr_language.lower().split("-")[0] == "en"
+        explicit_pages_for_scans = {r["page"] for r in cfg.get("figure_regions", [])}
+        faint_pages = []
+        if english_scans and cfg.get("images", "retain") == "retain" and cfg.get("ocr", "auto") == "auto":
+            for p in checked(sorted(pages - plates - layout_image_pages - explicit_pages_for_scans)):
+                page = doc[p-1]
+                if any(scan_background(page, im) for im in page.get_image_info()):
+                    try:
+                        if scan_proof.faint_fragments(page, list(pdf_lines(page))):
+                            faint_pages.append(p)
+                    except (RuntimeError, ValueError, ArithmeticError, fitz.mupdf.FzErrorBase):
+                        continue
+            layout_image_pages.update(faint_pages)
         scan_pages = []
         if cfg.get("ocr", "auto") != "off":
             scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and p not in plates and (
@@ -2690,10 +2718,33 @@ def _write_pdf_epub(src, working, output, cfg):
             ocr_stats["check_line_breaks"] = suspect
             warnings.append(f"Check OCR at line breaks on PDF pages {sorted(suspect)[:20]}. "
                             "The wording differs from a repeated phrase. Kept the recognized text.")
+        # Embedded scanner OCR normally bypasses local_ocr. Keep its geometry
+        # and PDF-specific handling separate from newly recognized lines.
+        embedded = cfg["_scan_rows"] = {}
+        if faint_pages:
+            ocr_stats["faint_fragment_images"] = faint_pages
+            warnings.append(f"Kept faint scans with fragmented OCR as images on PDF pages {faint_pages}.")
+        if english_scans or "reviewed_ocr" in cfg:
+            for number in checked(sorted(pages - plates - layout_image_pages - set(scan_pages))):
+                page = doc[number-1]
+                if number < ocr_start_page or not any(scan_background(page, im) for im in page.get_image_info()):
+                    continue
+                try:
+                    if scan_proof.hidden_scan(page):
+                        rows = list(pdf_lines(page, split_initial=True))
+                        repaired = (scan_proof.clean_prose(rows, page.rect.width, number, corrections)
+                                    if english_scans else rows)
+                        embedded[number] = repaired
+                except (RuntimeError, ValueError, ArithmeticError, fitz.mupdf.FzErrorBase):
+                    continue
+        if english_scans:
+            for number, rows in ocr_lines.items():
+                ocr_lines[number] = scan_proof.clean_prose(rows, doc[number-1].rect.width, number, corrections)
+            scan_proof.repair_scan_folios(embedded, doc, corrections)
         if "reviewed_ocr" in cfg:
             with open(src, "rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            replay = scan_proof.reviewed_lines(ocr_lines, cfg["reviewed_ocr"], digest)
+            replay = scan_proof.reviewed_lines({**embedded, **ocr_lines}, cfg["reviewed_ocr"], digest)
             ocr_stats["reviewed_ocr"] = replay
             if replay["skipped_pages"]:
                 warnings.append(f"Skipped unmatched or ambiguous reviewed OCR lines on PDF pages {replay['skipped_pages']}.")
@@ -2959,6 +3010,13 @@ def _write_pdf_epub(src, working, output, cfg):
             for p, boxes in prepared_scan_crops.items():
                 prepared_scan_crops[p] = [box for box in boxes if (p, tuple(box)) not in duplicates]
             discarded_crops["duplicate_text"].update(p for p, _ in duplicates)
+        if "reviewed_ocr" in cfg and cfg["reviewed_ocr"].get("omit_fragments"):
+            removed, unmatched = scan_proof.reviewed_fragments(prepared_scan_crops, cfg["reviewed_ocr"])
+            discarded_crops["reviewed_fragment"].update(removed)
+            replay["fragments_removed"] = len(removed)
+            if unmatched:
+                replay["skipped_pages"] = sorted(set(replay["skipped_pages"]) | set(unmatched))
+                warnings.append(f"Skipped unmatched reviewed fragments on PDF pages {unmatched}.")
         layout_image_pages.difference_update(prepared_illustrations)
         empty_pages, image_only_pages = [], []
         two_column_pages, artwork_pages, text_table_pages = [], [], []
@@ -2970,6 +3028,8 @@ def _write_pdf_epub(src, working, output, cfg):
             images = image_infos.pop(p) if p in image_infos else (
                 page.get_image_info(xrefs=True) if p not in plates and (retain_images or page.get_images()) else []
             )
+            if p in whole_scans:
+                images = []
             if p in layout_image_pages or p in plates:
                 lines = []
                 replaced_notes.pop(p, None)

@@ -70,6 +70,27 @@ def reviewed_lines(pages, profile, digest):
     return {"applied": len(pending), "skipped_pages": sorted(set(skipped))}
 
 
+def reviewed_fragments(crops, profile):
+    """Apply only exact, small, uncaptioned crop matches after reviewed_lines verifies the PDF."""
+    requested = profile.get("omit_fragments", [])
+    if not isinstance(requested, list):
+        raise ValueError("Expected a list of reviewed fragments.")
+    removed, unmatched = [], []
+    for item in requested:
+        if (not isinstance(item, dict) or type(item.get("page")) is not int or item["page"] < 1
+                or not isinstance(item.get("box"), list) or len(item["box"]) != 4
+                or not all(type(n) in (int, float) and math.isfinite(n) for n in item["box"])):
+            raise ValueError("Expected a physical page and four coordinates per fragment.")
+        page, box = item["page"], fitz.Rect(item["box"])
+        boxes = crops.get(page, [])
+        if box.is_empty or box.get_area() > 3000 or boxes.count(box) != 1:
+            unmatched.append(page)
+            continue
+        boxes.remove(box)
+        removed.append(page)
+    return removed, sorted(set(unmatched))
+
+
 def record_change(log, page, rule, before, after):
     if log is not None and before != after:
         log.append(dict(page=page, rule=rule, before=before, after=after))
@@ -255,3 +276,116 @@ def doubtful_wraps(pages, *, repairs=None):
             else:
                 flagged.setdefault(n, []).append(word)
     return flagged
+
+def hidden_scan(page):
+    """Only treat a PDF text layer as OCR when all its text is invisible."""
+    spans = page.get_texttrace()
+    return bool(spans) and all(s["type"] == 3 for s in spans)
+
+
+def faint_fragments(page, rows):
+    """Keep the scan as a picture when faint show-through produces word salad."""
+    if (len(rows) < 20 or sum(len(r["text"]) < 14 for r in rows) < .70 * len(rows)
+            or sum(bool(re.search(r"\d{2,}", r["text"])) for r in rows) > len(rows) * .08
+            or any(re.search(r"[^\x00-\x7F]{4,}", r["text"]) for r in rows)
+            or sum(len(re.findall(r"[A-Za-z]{3,}", r["text"])) >= 5 for r in rows) > len(rows)*.08
+            or not hidden_scan(page)):
+        return False
+    scale = min(1, 900 / max(page.rect.width, page.rect.height))
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+    from PIL import Image
+    hist = Image.frombytes("L", (pix.width, pix.height), pix.samples).histogram()
+    return sum(hist[:165]) < max(4, pix.width * pix.height // 20000)
+
+
+def clean_prose(rows, width, number, log):
+    """Repair English scan debris only within a well-established prose column."""
+    from statistics import median
+    if not all(all(k in r for k in ("x", "right", "bottom", "y", "size")) for r in rows):
+        return rows
+    body = [r for r in rows if r["right"] - r["x"] > .65 * width
+            and len(re.findall(r"\b[a-zA-Z]{2,}\b", r["text"])) >= 6]
+    if len(body) < 5:
+        return rows
+    left, right, size = (median(r[k] for r in body) for k in ("x", "right", "size"))
+    if size <= 0:
+        return rows
+    # Clusters below a completed paragraph, made up of broken strokes rather
+    # than lines. Leave numbers, footnotes and coherent short phrases alone.
+    end = max(r["bottom"] for r in body)
+    tail = [r for r in rows if r["y"] > end + size and not r["text"].isdigit()]
+    debris = set()
+    if (len(tail) >= 18
+            and not any(re.search(r"\d{2,}", a["text"]) for a in tail)
+            and max(r["y"] for r in tail) - end < 12*size
+            and sum(len(r["text"]) <= 3 for r in tail) >= len(tail)*.55
+            and sum(bool(re.search(r"[\\|{}<>~]", r["text"])) for r in tail) >= 3
+            and all(re.fullmatch(r"[a-zA-Z .,;'%(){}<>~|\\\x22—0-9]+", r["text"])
+                    and len(r["text"]) < 36 and not re.search(r"\b[a-z]{3,} [a-z]{3,} [a-z]{3,}\b|[.!?]$", r["text"])
+                    for r in tail)):
+        debris.update(map(id, tail))
+    out = []
+    for i, r in enumerate(rows):
+        t = original = r["text"]
+        outside = r["right"] <= left or r["x"] >= right
+        if id(r) in debris or (outside and re.fullmatch(r"[\\|~_{}<>°]{1,4}", t)):
+            t = ""
+        elif len(re.findall(r"[a-zA-Z]{2,}", t)) >= 4 and not re.search(r"[=@#^]|://", t):
+            # An OCR C for '(' needs a matching ')' in the same sentence.
+            following = " ".join(a["text"] for a in rows[i+1:i+3])
+            for m in reversed(list(re.finditer(r"(?<!\S)C(?=(?:which|if|and|in|or|If)\b)", t))):
+                context = t[m.end():] + " " + following
+                if re.match(r"[^().!?]{1,165}\)", context) and "(" not in t[:m.start()]:
+                    t = t[:m.start()] + "(" + t[m.end():]
+            if re.match(r"C (?:Among|After|Before|When|While|The|This|These|During|In) ", t):
+                # A pen bracket beside a new paragraph. Require a handwritten
+                # closing mark and a separate margin stroke on the same page.
+                if (out and re.search(r"[.!?] +\)$", out[-1]["text"])
+                        and any(a["x"] >= right and re.fullmatch(r"[\\|<>~]+", a["text"]) for a in rows)):
+                    t = t[2:]
+            t = re.sub(r"\b(\d+)o{1,2}(?= (?:per cent\b|million\b|tons\b))",
+                       lambda m: m[0].replace("o", "0"), t)
+            t = re.sub(r"(?<=\bfrom)_(?=[a-z]{3,}\b)|(?<=\bto)_(?=[a-z]{3,}\b)", " ", t)
+            t = re.sub(r"(?<=[a-z])\.\\(?=[A-Z][a-z])", ". ", t)
+            t = re.sub(r"(?<=[a-z]) \|$", "", t)
+        if t != original:
+            record_change(log, number, "Scan annotation", original, t)
+        if t:
+            out.append(r if t == original else dict(r, text=t))
+    return out
+
+def repair_scan_folios(pages, doc, log):
+    """Recognize short corrupt folios from consecutive numbers on nearby leaves."""
+    from statistics import median
+    anchors = {}
+    for p, rows in pages.items():
+        height = doc[p-1].rect.height
+        for r in rows:
+            if r["y"] > .84*height and re.fullmatch(r"[0-9]{1,4}", r["text"]):
+                anchors[p] = (p-int(r["text"]), r)
+    for p, rows in pages.items():
+        if p in anchors or len(rows) < 6:
+            continue
+        nearby = [anchors[n] for n in range(p-12, p+13, 2) if n in anchors]
+        if len(nearby) < 4:
+            continue
+        offset, count = Counter(v for v, _ in nearby).most_common(1)[0]
+        if count < max(4, .75*len(nearby)) or p <= offset:
+            continue
+        peers = [r for v, r in nearby if v == offset]
+        x, y, size = (median(r[k] for r in peers) for k in ("x", "y", "size"))
+        last = max(rows, key=lambda r: r["y"])
+        t = last["text"]
+        digits = t.translate(str.maketrans("Iil!oOgGrt°", "11110099110"))
+        expected = str(p-offset)
+        if (digits != expected and not (len(digits) == len(expected)+1
+                                        and digits.replace("11", "1", 1) == expected)):
+            continue
+        if (not 1 <= len(t) <= 5
+                or abs(last["x"]-x) > size*1.6 or abs(last["y"]-y) > size*2
+                or last["y"] < .84*doc[p-1].rect.height
+                or last["right"]-last["x"] > 3*size
+                or any(r is not last and r["bottom"] > last["y"]-.5*size for r in rows)):
+            continue
+        record_change(log, p, "Scan folio", t, "")
+        pages[p] = [r for r in rows if r is not last]

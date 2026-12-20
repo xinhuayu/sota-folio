@@ -13,7 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 
 from sota_folio import __version__
 from sota_folio import books as model
@@ -29,9 +29,12 @@ from sota_folio.tool_tabs import CleanTab, ReadTab, ShrinkTab
 from sota_folio.widgets import ScrollFrame, points, set_enabled, wrapped
 
 APP_NAME = "Sōta Folio"
+WINDOWS_APP_ID = "SotaFolio.Desktop"
 CONVERT, CLEAN, SHRINK, READ = range(4)
 GUIDE = """Convert
 Add books or drop them anywhere in the window. Select a book to see its settings. Page numbers and language belong to that book only. “Use these choices for all books” copies the other settings.
+
+Select rows to show Remove selected book(s) and Clear all books. Use Ctrl or Shift to select multiple books. Escape hides the actions. Undo removal restores books with their settings during this session.
 
 Choose a format, then Convert. KFX and AZW3 are for the Kindle reader. EPUB suits other readers and allows the optional AI check. Originals are never changed, and an existing file is never replaced: the new one gets a number.
 
@@ -60,6 +63,8 @@ class App:
         self.preferences = stored.load()
         self.defaults = model.settings_from(self.preferences.book_defaults)
         self.books = []
+        self.recent_books = []    # most recently selected last
+        self.removals = []        # in memory only, bounded to ten actions
         self.shown = None           # book in the settings panel
         self.job = None
         self.review_open = False
@@ -104,8 +109,15 @@ class App:
                 logo = source.convert("RGBA")
             bounds = logo.getchannel("A").point(lambda a: 255 if a >= 16 else 0).getbbox()
             logo = logo.crop(bounds)
-            logo.thumbnail((48, 48), Image.Resampling.LANCZOS)
-            root.iconphoto(True, ImageTk.PhotoImage(logo, master=root))
+            # Windows can use either the class icon or the window's own icon.
+            # Supply both, with square images for small and high-DPI taskbars.
+            self.window_icons = [
+                ImageTk.PhotoImage(ImageOps.pad(logo, (size, size), Image.Resampling.LANCZOS,
+                                               color=(0, 0, 0, 0)), master=root)
+                for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
+            ]
+            root.iconphoto(True, *self.window_icons)
+            root.iconphoto(False, *self.window_icons)
             edge = points(root, 20)
             logo.thumbnail((edge, edge), Image.Resampling.LANCZOS)
             self.brand = ImageTk.PhotoImage(logo, master=root)
@@ -219,17 +231,23 @@ class App:
         left.rowconfigure(1, weight=1)
         tools = ttk.Frame(left)
         tools.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(tools, text="Books", style="Heading.TLabel").pack(side="left")
-        self.clear_button = ttk.Button(tools, text="Clear", command=self.clear)
+        ttk.Label(tools, text="Book queue", style="Heading.TLabel").pack(side="left")
+        self.undo_button = ttk.Button(left, text="Undo removal", command=self.undo_removal)
+        self.undo_button.grid(row=3, column=0, sticky="w", pady=(5, 0))
+        self.undo_button.grid_remove()
+        self.selection_tools = ttk.Frame(left)
+        self.selection_tools.grid(row=2, column=0, sticky="ew", pady=(5, 0))
+        self.remove_button = ttk.Button(self.selection_tools, text="Remove selected book(s)",
+                                        command=self.remove, width=-1)
+        self.remove_button.pack(side="left")
+        self.clear_button = ttk.Button(self.selection_tools, text="Clear all books", command=self.clear, width=-1)
         self.clear_button.pack(side="right")
-        self.remove_button = ttk.Button(tools, text="Remove", command=self.remove)
-        self.remove_button.pack(side="right", padx=5)
-        ttk.Button(tools, text="Add books…", command=self.choose_books).pack(side="right")
+        ttk.Button(tools, text="Add books…", command=self.choose_books, width=-1).pack(side="right")
         box = ttk.Frame(left)
         box.grid(row=1, column=0, sticky="nsew")
         box.columnconfigure(0, weight=1)
         box.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(box, columns=("state",), show="tree", selectmode="browse", style="Book.Treeview")
+        self.tree = ttk.Treeview(box, columns=("state",), show="tree", selectmode="extended", style="Book.Treeview")
         self.tree.column("state", stretch=False)
         self.tree.bind("<Configure>", self._resize_names)
         self.tree.bind("<ButtonRelease-1>", self._resize_names, add="+")
@@ -239,6 +257,8 @@ class App:
         self.tree.configure(yscrollcommand=bar.set)
         self.tree.bind("<<TreeviewSelect>>", lambda event: self.select())
         self.tree.bind("<Delete>", lambda event: self.remove())
+        self.tree.bind("<Escape>", lambda event: self.tree.selection_remove(self.tree.selection()))
+        self.tree.bind("<Control-a>", lambda event: self.tree.selection_set(self.tree.get_children()))
         for name, color in (("check", "#8A4B00"), ("saved", "#20663A"), ("failed", "#A12622")):
             self.tree.tag_configure(name, foreground=color)
         self.empty = tk.Frame(box, background="#EFF6FA", highlightbackground="#51829E",
@@ -281,7 +301,7 @@ class App:
             self.add_books(map(Path, names))
 
     def add_books(self, paths):
-        present = {os.path.normcase(path.absolute()) for book in self.books for path in (book.path, book.original) if path}
+        present = self.queued_paths()
         added = []
         for path in paths:
             key = os.path.normcase(path.absolute())
@@ -295,7 +315,7 @@ class App:
         self.refresh()
         if added:
             self.status.set("")
-            self.show(added[0])
+            self.preview(added[0])
 
     def inspect(self, book):
         if not book.is_pdf:
@@ -317,6 +337,10 @@ class App:
         path, stop = book.path, self.looking
         self.background.submit(lambda: early_watermarks(path, stop),
                                lambda found, failed: self.watermarks_seen(book, path, () if failed else found))
+
+    def queued_paths(self):
+        return {os.path.normcase(path.absolute()) for book in self.books
+                for path in (book.path, book.original) if path}
 
     def same_book(self, path):
         key = os.path.normcase(path.absolute())
@@ -382,22 +406,53 @@ class App:
             if key[0] is book:
                 del self.pictures[key]
 
+    def selected_books(self):
+        selected = set(self.tree.selection())
+        return [book for book in self.books if str(id(book)) in selected]
+
     def remove(self):
-        if self.shown and not self.shown.active:
-            index = self.books.index(self.shown)
-            self.forget_preview(self.shown)
-            self.books.remove(self.shown)
-            self.shown = None
-            self.refresh()
-            self.show(self.books[min(index, len(self.books) - 1)] if self.books else None)
+        # Read the actual selection even if Tk has not delivered the event yet.
+        self._remove_books(set(self.selected_books()))
 
     def clear(self):
-        for book in self.books:
-            if not book.active:
-                self.forget_preview(book)
-        self.books = [book for book in self.books if book.active]
+        if self.tree.selection():
+            self._remove_books(set(self.books))
+
+    def _remove_books(self, targets):
+        if not targets or any(book.active for book in targets):
+            return
+        removed = [(i, b) for i, b in enumerate(self.books) if b in targets]
+        self.removals.append((removed, self.shown))
+        del self.removals[:-10]
+        for book in targets:
+            self.forget_preview(book)
+        self.books = [b for b in self.books if b not in targets]
+        self.recent_books = [b for b in self.recent_books if b not in targets]
         self.refresh()
-        self.show(self.books[0] if self.books else None)
+        self.preview(self.recent_books[-1] if self.recent_books else next(iter(self.books), None))
+
+    def undo_removal(self):
+        if not self.removals:
+            return
+        removed, selected = self.removals.pop()
+        restored = []
+        present = self.queued_paths()
+        for index, book in removed:
+            paths = {os.path.normcase(p.absolute()) for p in (book.path, book.original) if p}
+            if present & paths:
+                continue  # Re-added in the meantime. Keep its current settings.
+            present.update(paths)
+            self.books.insert(index, book)
+            restored.append(book)
+            if book.is_pdf and not book.pages and not book.problem:
+                self.inspect(book)
+            elif book.is_pdf and book.pages and book.marks is None and not book.original:
+                self.look(book)
+        self.refresh()
+        if restored:
+            self.preview(selected if selected in self.books else restored[0])
+        else:
+            self.status.set("Already in the list. Kept the current settings.")
 
     def pending(self):
         return [book for book in self.books if not book.problem and book.needs(self.suffix)]
@@ -442,27 +497,55 @@ class App:
         self.convert_button.configure(text="Convert" if not waiting else "Convert 1 book" if waiting == 1
                                       else f"Convert {waiting} books")
         self.convert_button.state(["!disabled" if waiting and not self.job else "disabled"])
-        self.remove_button.state(["!disabled" if self.shown and not self.shown.active else "disabled"])
-        self.clear_button.state(["!disabled" if any(not b.active for b in self.books) else "disabled"])
+        self.update_selection_tools()
+        if self.removals:
+            self.undo_button.grid()
+        else:
+            self.undo_button.grid_remove()
         self.kindle_button.state(["!disabled" if self.suffix in model.KINDLE_COPY else "disabled"])
         folder = self.preferences.save_folder
         self.folder_button.configure(text=f"Save new files in {shorten(Path(folder).name or folder, 24)}" if folder
                                      else "Save new file beside each book")
 
+    def update_selection_tools(self):
+        selected = self.selected_books()
+        if selected:
+            self.selection_tools.grid()
+        else:
+            self.selection_tools.grid_remove()
+        self.remove_button.state(["!disabled" if selected and not any(b.active for b in selected) else "disabled"])
+        self.clear_button.state(["!disabled" if selected and not any(b.active for b in self.books) else "disabled"])
+
     def select(self):
-        chosen = self.tree.selection()
-        book = next((b for b in self.books if chosen and str(id(b)) == chosen[0]), None)
+        selected = self.selected_books()
+        if selected:
+            focus = self.tree.focus()
+            self._display(next((b for b in selected if str(id(b)) == focus), selected[0]))
+        self.update_selection_tools()
+
+    def _display(self, book):
         if book is not self.shown:
             self.shown = book
+            if book is not None:
+                if book in self.recent_books:
+                    self.recent_books.remove(book)
+                self.recent_books.append(book)
             self.fill_panel()
-            self.refresh()
+
+    def preview(self, book):
+        """Show settings without making the book a target for Remove or Delete."""
+        self.tree.selection_remove(self.tree.selection())
+        if book is not None:
+            self.tree.focus(str(id(book)))
+            self.tree.see(str(id(book)))
+        self._display(book)
+        self.update_selection_tools()
 
     def show(self, book):
         if book is None:
-            self.shown = None
-            self.fill_panel()
-            self.refresh()
+            self.preview(None)
             return
+        self.tree.focus(str(id(book)))
         self.tree.selection_set(str(id(book)))
         self.tree.see(str(id(book)))
         self.select()
@@ -840,7 +923,7 @@ class App:
                 configs[book] = model.conversion_config(
                     book, suffix, text_compression="palmdoc" if copying else self.text_compression())
             except ValueError as error:
-                self.show(book)
+                self.preview(book)
                 messagebox.showerror("Check the page numbers", f"{book.path.name}\n\n{error}", parent=self.root)
                 return
         if copying:
@@ -922,8 +1005,8 @@ class App:
             text += f" {len(failed)} failed."
         self.status.set(text)
         target = (failed or checks or saved or [None])[0]
-        if target in self.books:
-            self.show(target)
+        if target in self.books and (self.shown is None or self.shown in chosen):
+            self.preview(target)
 
     # Jobs
 
@@ -1413,6 +1496,11 @@ def copy_report(report, target, device, planned, replacing, backup, cancelled):
 def main():
     # Per-monitor DPI awareness v2 must be enabled before Tk creates a window.
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    # Give the portable app its own taskbar group before Tk creates any windows.
+    set_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+    set_id.argtypes = [wintypes.LPCWSTR]
+    set_id.restype = ctypes.c_long
+    set_id(WINDOWS_APP_ID)
     root = tk.Tk()
     app = App(root)
     root.update_idletasks()

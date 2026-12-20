@@ -315,6 +315,7 @@ def test_early_watermark(folder):
         with patch.object(app.background, "submit") as submit:
             app.view_mark(book, 0, 4)
             finished = submit.call_args.args[1]
+            app.show(book)
             app.remove()
             finished((window.Image.new("RGB", (10, 10)), None, 12), None)
             assert book not in app.viewing and not app.pictures
@@ -466,6 +467,10 @@ def test_window(folder):
         root.update()
         app.output_format.set("EPUB")
         app.format_changed()
+        # Check the actual Windows frame. A Tk default alone leaves WM_GETICON empty.
+        hwnd = ctypes.c_void_p(int(root.tk.call("wm", "frame", root._w), 0))
+        for kind in (0, 1):  # ICON_SMALL, ICON_BIG
+            assert ctypes.windll.user32.SendMessageW(hwnd, 0x007F, kind, 0), "Missing window icon"
         app.receive_drop([str(good), str(good), str(other), str(broken), str(folder)])
         assert len(app.books) == 3 and "Skipped 1" in app.status.get()
         pump(root, lambda: all(b.pages or b.problem for b in app.books))
@@ -499,6 +504,7 @@ def test_window(folder):
         app.open_guide()
         app.compare(app.books[0], (1, 2))
         pump(root, lambda: app.background.tasks.empty() and app.background.results.empty(), 10)
+        app.show(app.books[0])
         app.clear()
         assert not app.books
         assert not errors, errors

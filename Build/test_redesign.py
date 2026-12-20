@@ -567,6 +567,125 @@ term changes indepe-</p><p>ndently.</p>
         self.assertIsNone(b.report_for(".kfx"))
         self.assertFalse(app.can_copy(dict(saved_sha256="a", status="needs review")))
 
+    def test_queue_remove_clear_and_undo(self):
+        root = tk.Tk()
+        window = app.App(root)
+        self.addCleanup(window.close)
+        errors = []
+        root.report_callback_exception = lambda kind, value, trace: errors.append(value)
+        w, h = root.minsize()
+        root.geometry(f"{w}x{h}")
+        root.update()
+        paths = [self.folder / (name + ".txt") for name in "abcd"]
+        for path in paths:
+            path.write_text("Keep this text.", encoding="utf8")
+        def actions_visible(expected):
+            root.update()
+            for button in (window.remove_button, window.clear_button):
+                self.assertEqual(bool(button.winfo_ismapped()), expected)
+                if expected:
+                    self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+
+        actions_visible(False)
+        self.assertEqual(window.remove_button.cget("text"), "Remove selected book(s)")
+        self.assertEqual(window.clear_button.cget("text"), "Clear all books")
+        window.add_books(paths[:2])
+        a, b = window.books
+        actions_visible(False)
+        a.change(language="English")
+        window.show(a)
+        actions_visible(True)
+        window.add_books(paths[2:3])
+        c = window.shown
+        actions_visible(False)
+        b.state = "failed"
+        window.conversion_finished([a, b], ".epub")
+        b.state = "ready"
+        self.assertIs(window.shown, c)
+        window.remove()
+        window.clear()
+        self.assertEqual(window.books, [a, b, c])
+        window.show(c)
+        window.remove_button.invoke()
+        actions_visible(False)
+        self.assertEqual(window.books, [a, b])
+        self.assertIs(window.shown, a)
+        self.assertEqual(a.settings.language, "English")
+        self.assertTrue(window.undo_button.winfo_ismapped())
+        window.undo_button.invoke()
+        self.assertIs(window.shown, c)
+        window.receive_drop([str(p) for p in paths])
+        d = window.books[-1]
+        actions_visible(False)
+        # Click a row, then Ctrl-click a nonadjacent row.
+        def click(book, state=0):
+            x, y, width, height = window.tree.bbox(str(id(book)))
+            for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                window.tree.event_generate(event, x=x+30, y=y+height//2, state=state)
+            root.update()
+
+        click(b)
+        click(d, 4)
+        actions_visible(True)
+        self.assertEqual(window.selected_books(), [b, d])
+        window.remove_button.invoke()
+        actions_visible(False)
+        self.assertEqual(window.books, [a, c])
+        window.undo_button.invoke()
+        actions_visible(False)
+        self.assertEqual(window.books, [a, b, c, d])
+        click(a)
+        click(c, 1)
+        self.assertEqual(window.selected_books(), [a, b, c])
+        window.tree.selection_remove(window.tree.selection())
+        actions_visible(False)
+        click(b)
+        c.state = "working"
+        window.refresh()
+        self.assertTrue(window.clear_button.instate(["disabled"]))
+        window.clear()
+        self.assertEqual(window.books, [a, b, c, d])
+        c.state = "ready"
+        window.refresh()
+        window.clear_button.invoke()
+        actions_visible(False)
+        self.assertEqual(window.books, [])
+        window.undo_button.invoke()
+        actions_visible(False)
+        self.assertEqual(window.books, [a, b, c, d])
+        self.assertIs(window.shown, b)
+        window.show(a)
+        window.tree.selection_set(str(id(d)))
+        window.remove_button.invoke()
+        self.assertEqual(window.books, [a, b, c])
+        window.add_books([paths[3]])
+        window.undo_button.invoke()
+        root.update()
+        self.assertEqual([book.path for book in window.books], paths)
+        self.assertEqual(window.tree.get_children(), tuple(str(id(book)) for book in window.books))
+        self.assertTrue(all(path.read_text() == "Keep this text." for path in paths))
+        self.assertFalse(errors, errors)
+
+    def test_queue_undo_during_inspection(self):
+        root = tk.Tk()
+        root.withdraw()
+        window = app.App(root)
+        self.addCleanup(window.close)
+        with patch.object(window, "inspect") as inspect, patch.object(window, "look"):
+            window.add_books([self.source])
+            book = window.shown
+            book.change(first_page="3", last_page="7")
+            window.show(book)
+            window.clear()
+            window.inspected(book, self.source, (10, True, "Scan"), None)
+            self.assertIsNone(window.shown)
+            window.undo_removal()
+            self.assertEqual(inspect.call_count, 2)
+            window.inspected(book, self.source, (10, True, "Scan"), None)
+            self.assertIs(window.shown, book)
+            self.assertEqual((book.pages, book.settings.first_page, book.settings.last_page), (10, "3", "7"))
+            root.update_idletasks()
+
     def test_window_copy_retry(self):
         make_pdf(self.source)
         root = tk.Tk()

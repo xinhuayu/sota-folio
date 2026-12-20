@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.2
+# Sōta Folio 1.3.3
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -35,6 +35,8 @@ Select any screenshot to see the full-size window.
 | [![Scanned PDF selected with page, language and picture options](docs/images/sota-folio-window.png)](docs/images/sota-folio-window.png) | [![Visual PDF cleaner, exact line removal and EPUB repair](docs/images/sota-folio-clean.png)](docs/images/sota-folio-clean.png) |
 | **Shrink · Save smaller Kindle copies** | **Read · Preview books and set up optional AI checks** |
 | [![Picture choices for existing KFX and AZW3 books](docs/images/sota-folio-shrink.png)](docs/images/sota-folio-shrink.png) | [![Offline reader and recent conversions](docs/images/sota-folio-read.png)](docs/images/sota-folio-read.png) |
+
+Adding a book opens its settings. Select a row to show **Remove selected book(s)** and **Clear all books** below the list. Ctrl-click to select individual books or Shift-click to select a range. Escape clears the selection. Remove affects only the selected rows. Clear empties the entire queue. Actions that would remove a busy book are disabled. Both actions leave files on disk untouched. **Undo removal** restores up to ten recent removals, including the books’ settings, during the session.
 
 The app remembers the format, save folder and naming preferences. **More options → Use these choices for all books** applies shared settings to the queue and remembers them. Page ranges, language, custom filenames and extra watermark lines stay specific to each book. Switch formats to see the result for that format.
 

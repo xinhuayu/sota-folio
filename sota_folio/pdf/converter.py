@@ -1084,6 +1084,8 @@ def page_lines(page, cfg):
         if plain:
             if cfg.get("_speakers") and (speaker := scan_proof.SPEAKER.match(text)):
                 if fixed := cfg["_speakers"].get(speaker[1]):
+                    # Layout analysis can read this page several times.
+                    cfg["_speaker_changes"][page.number + 1, index] = (speaker[1], fixed)
                     text = fixed + text[len(speaker[1]):]
                     line = line.copy()
             line["text"] = str(text)  # Invisible text behind a scan has unreliable styles.
@@ -1381,6 +1383,22 @@ def recurring_folios(doc, pages, cfg):
 NOTE_START = re.compile(r"^(?:[①-⑳⁰¹²³⁴⁵⁶⁷⁸⁹*†‡]|\[\d{1,3}\]|[（(]\d{1,3}[）)]|\d{1,3}[.)、]?\s+)")
 
 
+def note_start(text, previous=None):
+    """Distinguish a typeset reference from a bare number in a citation."""
+    if any(start == 0 and tag == "sup" and text[:end].strip().isdigit()
+           for start, end, tag, _ in getattr(text, "marks", ())):
+        return True
+    value = text.strip()
+    if not NOTE_START.match(value):
+        return False
+    bare = re.match(r"^(\d{1,3})\s+", value)
+    if bare and previous:
+        prior = re.match(r"^\s*(\d{1,3})", previous)
+        return bool(prior and int(bare[1]) == int(prior[1]) + 1
+                    and not re.search(r"\b(?:vol|pp?|no|issue)\.?\s*$", previous, re.I))
+    return True
+
+
 def join_note_rows(events, note_ids, gutter, english, vocabulary, kept):
     """Join consecutive note lines in reading order without modifying the source map."""
     pending = None
@@ -1388,7 +1406,7 @@ def join_note_rows(events, note_ids, gutter, english, vocabulary, kept):
         _, kind, row, x0, x1 = event
         note = kind == "line" and (row.get("note") or id(row) in note_ids)
         if pending:
-            if (note and not NOTE_START.match(row["text"].strip())
+            if (note and not note_start(row["text"], pending[2]["text"])
                     and column_side(x0, x1, gutter) == column_side(*pending[3:], gutter)):
                 first = pending[2]
                 first["text"] = join_text(first["text"], row["text"], english, vocabulary, kept)
@@ -1447,7 +1465,7 @@ def footnote_rows(page, lines, consumed, cfg):
                or b["y"] - a["bottom"] > body * 1.6
                for a, b in zip(block, block[1:])):
             continue
-        if row.get("note") or NOTE_START.match(row["text"].strip()) or any(
+        if row.get("note") or note_start(row["text"]) or any(
                 .10 * page.rect.width <= d["rect"].width <= .36 * page.rect.width
                 and d["rect"].height <= 2 and rows[i-1]["bottom"] < d["rect"].y0 < row["y"]
                 for d in page.get_drawings()):
@@ -2551,9 +2569,10 @@ def _write_pdf_epub(src, working, output, cfg):
             warnings.append("Medium could not retry some regions. Kept Small readings for review.")
         if ocr_stats.get("windows_unavailable"):
             warnings.append("Windows OCR unavailable. Kept recognized pages and retained unrecognized scans as images where possible.")
-        if reconciled := scan_proof.resolve_lines(ocr_lines):
+        corrections = []
+        if reconciled := scan_proof.resolve_lines(ocr_lines, corrections):
             ocr_stats["consensus_lines_by_page"] = reconciled
-        if prose_edits := scan_proof.repeated_prose_fixes(ocr_lines):
+        if prose_edits := scan_proof.repeated_prose_fixes(ocr_lines, corrections):
             ocr_stats["repeated_prose_fixes"] = prose_edits
         changes = {}
         for number, rows in ocr_lines.items():
@@ -2561,6 +2580,7 @@ def _write_pdf_epub(src, working, output, cfg):
                 following = rows[i+1]["text"] if i+1 < len(rows) else ""
                 corrected = repair_scan_text(row["text"], following)
                 if corrected != row["text"]:
+                    scan_proof.record_change(corrections, number, "Scan text", row["text"], corrected)
                     row["text"] = corrected
                     changes[number] = changes.get(number, 0) + 1
         if changes:
@@ -2569,6 +2589,9 @@ def _write_pdf_epub(src, working, output, cfg):
         suspect = scan_proof.doubtful_wraps(ocr_lines, repairs=repaired)
         if repaired:
             ocr_stats["repaired_line_breaks"] = repaired
+            for number, edits in repaired.items():
+                for before, after in edits:
+                    scan_proof.record_change(corrections, number, "Line break", before, after)
         if suspect:
             ocr_stats["check_line_breaks"] = suspect
             warnings.append(f"Check OCR at line breaks on PDF pages {sorted(suspect)[:20]}. "
@@ -2594,9 +2617,13 @@ def _write_pdf_epub(src, working, output, cfg):
             cfg.pop(key, None)  # Recognized text is now available as well.
         cfg["_plain_pages"] = {p for p in pages if any(
             scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info())}
-        if speakers := scan_proof.speaker_labels(doc, pages, cfg):
+        uncertain = {}
+        cfg["_speaker_changes"] = {}
+        if speakers := scan_proof.speaker_labels(doc, pages, cfg, uncertain):
             cfg["_speakers"] = speakers
             ocr_stats["speaker_variants"] = len(speakers)
+        if uncertain:
+            ocr_stats["uncertain_speakers"] = uncertain
         cfg["_edge_lines"], omitted_edges = edge_text(
             doc, pages - plates, cfg,
             lambda line, page: margin_download(line, page, cfg) or FOLIO.fullmatch(line["text"]))
@@ -3427,6 +3454,10 @@ def _write_pdf_epub(src, working, output, cfg):
     if font_codes:
         repairs["pdf_font_codes_repaired"] = font_codes
         warnings.append(f"Repaired {font_codes} font-specific character(s) in the PDF text layer.")
+    for (number, _), (before, after) in sorted(cfg["_speaker_changes"].items()):
+        scan_proof.record_change(corrections, number, "Speaker", before, after)
+    if corrections:
+        ocr_stats["corrections"] = sorted(corrections, key=lambda item: item["page"])
     if removed_footnotes:
         warnings.append(f"Removed small print at the foot of PDF pages {sorted(removed_footnotes)}. "
                         "Details lists the text. Check that these were only page notes.")

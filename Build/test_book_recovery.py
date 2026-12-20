@@ -39,7 +39,10 @@ class BookRecovery(unittest.TestCase):
                 row("来自已经完成的时间题目和其他记录。", 140)]
         self.assertFalse(scan_proof.repeated_prose_fixes({1: rows}))
         evidence = [row("自己思考问题", i*22) for i in range(45)]
-        result = scan_proof.repeated_prose_fixes({1: rows, 2: evidence})
+        log = []
+        result = scan_proof.repeated_prose_fixes({1: rows, 2: evidence}, log)
+        self.assertEqual(log, [dict(page=1, rule="Repeated wording", before="要清楚表达自已的观点并解决间题。",
+                                    after="要清楚表达自己的观点并解决问题。")])
         self.assertEqual(result, {1: 2})
         self.assertEqual(rows[0]["text"], "要清楚表达自己的观点并解决问题。")
         self.assertEqual(rows[1]["text"], "来自已经完成的时间题目和其他记录。")
@@ -184,7 +187,9 @@ class BookRecovery(unittest.TestCase):
     def test_book_evidence_disambiguates_minority_reading(self):
         rows = [dict(text="观察气候变化趋势") for _ in range(6)]
         rows.append(dict(text="研究气侯变化", alternatives=["研究气侯变化"]*3+["研究气候变化"]))
-        scan_proof.resolve_lines({2: rows})
+        log = []
+        scan_proof.resolve_lines({2: rows}, log)
+        self.assertEqual(log, [dict(page=2, rule="OCR consensus", before="研究气侯变化", after="研究气候变化")])
         self.assertEqual(rows[-1]["text"], "研究气候变化")
 
     def test_doubtful_wrap_is_reported_without_rewriting(self):
@@ -195,6 +200,11 @@ class BookRecovery(unittest.TestCase):
         self.assertTrue(lines[0]["text"].endswith("坏"))
         lines[1]["x"] += 150
         self.assertFalse(scan_proof.doubtful_wraps({9: lines}))
+
+    def test_consensus_protects_speakers(self):
+        line = dict(text="李华：研究气侯变化", alternatives=["李华：研究气侯变化"] + ["李明：研究气候变化"] * 3)
+        scan_proof.resolve_lines({2: [line]})
+        self.assertEqual(line["text"], "李华：研究气候变化")
 
     def test_speaker_changes_require_credits(self):
         labels = ["李明"]*18 + ["陈青"]*12 + ["李眀", "李眇", "李昩"]

@@ -95,6 +95,8 @@ def conversion_summary(report):
         if cleanup["removed_pages"]:
             summary += f"\nVerified watermark removal on {len(cleanup['removed_pages'])} PDF pages"
     if details := report.get("ocr_details"):
+        for edit in details.get("corrections", ()):
+            summary += f"\nPDF page {edit['page']} · {edit['rule']} · {edit['before']} → {edit['after']}"
         if details.get("paper_whitened_pages"):
             summary += f"\nPaper whitened for OCR on {len(details['paper_whitened_pages'])} pages"
         summary += (f"\nPaddleOCR · {len(details.get('paddle_pages', []))} pages"

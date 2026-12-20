@@ -165,7 +165,13 @@ def without_personal_paths(value, home=None):
     # A lone slash is ordinary punctuation, as in "War / Peace".
     paths = re.compile(
         r"""https?://[^\s<>"']+|(?<![\w:./])(?:[a-z]:[\\/]|\\\\|%USERPROFILE%[\\/]
-        |file:/+|//(?=[\w.-]+/)|/(?=[\w.~@+-]+/[^\s/]|[^\W\d][\w.~@+-]*(?:[ ]+[\w.~@+-]+)+/[^\s/]|[\w.-]+\.[a-z][a-z0-9]{0,9}\b(?!/)))[^<>"'\r\n|;]*""",
+        |file:/+|//(?=[\w.-]+/)|/(?=
+            [\w.~@+-]+/[^\s/]
+            # A spaced folder name can resemble prose containing "and/or".
+            # Keep redacting when there is further path evidence, e.g. or/file.
+            |[^\W\d][\w.~@+-]*(?:[ ]+(?!and/or(?=\s|$))[\w.~@+-]+)+/[^\s/]
+            |[\w.-]+\.[a-z][a-z0-9]{0,9}\b(?!/)
+        ))[^<>"'\r\n|;]*""",
         re.I | re.X)
 
     def redact(text):

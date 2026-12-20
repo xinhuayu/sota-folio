@@ -253,6 +253,58 @@ class TextAccuracy(unittest.TestCase):
         self.assertFalse(missing_prose_line(lines, "".join(lines)))
         self.assertFalse(missing_prose_line(lines, lines[0] + "otherwords" + lines[2]))
 
+    def test_scanned_interview_preserves_guests_and_records_corrections(self):
+        from unittest.mock import patch
+        from sota_folio.pdf import converter
+        from sota_folio.books import things_to_check
+        from sota_folio.summary import conversion_summary
+        counts = {"李明": 30, "陈青": 12, "李华": 3, "李强": 2, "李娜": 2}
+        labels = [name for name, count in counts.items() for _ in range(count)]
+        doc = pdf.open()
+        pix = pdf.Pixmap(pdf.csGRAY, pdf.IRect(0, 0, 600, 800), False)
+        pix.clear_with(250)
+        rows = {}
+        for i in range(7):
+            page = doc.new_page(width=600, height=800)
+            page.insert_image(page.rect, pixmap=pix)
+            rows[i+1] = [dict(text=f"{name}：我们现在讨论第{i*7+j+1}个具体例子及其在日常生活中的应用。",
+                              x=55, y=110+35*j, right=460, bottom=126+35*j, size=16, words=[])
+                         for j, name in enumerate(labels[i*7:i*7+7])]
+        rows[1][0]["text"] = rows[1][0]["text"].replace("李明", "李眀")
+        with patch.object(converter, "ocr_candidate", return_value=True), \
+             patch.object(converter, "local_ocr", return_value=rows):
+            report = self.convert(doc, author="李明、陈青", ocr_language="zh-Hans-CN", skip_blank_pages=False)
+        text = self.words()
+        self.assertEqual({name: text.count(name+"：") for name in counts}, counts)
+        checks = things_to_check(report)
+        for guest in ("李华", "李强", "李娜"):
+            self.assertTrue(any(guest in c.text and 7 in c.pages for c in checks))
+        changes = report["ocr_details"]["corrections"]
+        self.assertEqual(changes, [dict(page=1, rule="Speaker", before="李眀", after="李明")])
+        self.assertIn("PDF page 1 · Speaker · 李眀 → 李明", conversion_summary(report))
+
+    def test_raised_note_numbers_and_volume_continuations(self):
+        doc = pdf.open()
+        for raised in (True, False):
+            page = doc.new_page()
+            for i in range(32):
+                page.insert_text((55, 80+17*i), f"Participants reported {i} different patterns in the survey.")
+            for i, line in enumerate(("Smith, A study of health.", "Jones, A second note.", "Brown, The third note.")):
+                y = 720 + 12*i
+                if raised:
+                    page.insert_text((55, y-3), str(i+1), fontsize=5)
+                    page.insert_text((57.8, y), line, fontsize=8)
+                else:
+                    lines = ("1. Smith, Journal of Health, vol.", "12 (1998), and the later chapter.", "2. Jones, A second note.")
+                    page.insert_text((55, y), lines[i], fontsize=8)
+        self.convert(doc, ocr_language="en-US")
+        notes = re.findall(r'<p class="note"[^>]*>(.*?)</p>', self.body())
+        self.assertEqual(len(notes), 5)
+        for i, name in enumerate(("Smith", "Jones", "Brown")):
+            self.assertTrue(notes[i].startswith(f"<sup>{i+1}</sup>{name}"))
+        self.assertIn("vol. 12 (1998)", notes[3])
+        self.assertTrue(notes[4].startswith("2. Jones"))
+
     def test_wrapped_page_notes_keep_separate_references(self):
         doc = pdf.open()
         for i in range(2):

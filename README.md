@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.1
+# Sōta Folio 1.3.2
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -62,7 +62,7 @@ By default, **Remove ads, download stamps and watermarks** removes download noti
 
 PDF conversion removes repeated running headers and page numbers and joins broken lines across pages. **Details** lists the pages where headers or page numbers were removed. This routine cleanup does not trigger a warning. If the converter finds no chapters, **Please check** explains why the contents list has a single entry. The converter uses letter size and position to join oversized initials to headings. Check unusual display lettering in the preview.
 
-By default, the converter keeps page footnotes after the paragraph they belong to, even when it continues on the next page. It joins wrapped lines within a note and starts a separate note at the next reference marker. To leave out clearly separated small print near the bottom of the page, tick **More options → Remove small-print page footnotes**. **Details** then lists the removed lines with their pages. Notes attached to detected tables and figures stay with the artwork. Text in a retained page image stays visible as printed.
+By default, the converter keeps page footnotes after the paragraph they belong to, even when it continues on the next page. It joins wrapped lines within a note and recognizes raised reference numbers even when they touch the first word. A number on the next line can belong to a citation. For example, the converter keeps “vol. 12” together across a line break. To leave out clearly separated small print near the bottom of the page, tick **More options → Remove small-print page footnotes**. **Details** then lists the removed lines with their pages. Notes attached to detected tables and figures stay with the artwork. Text in a retained page image stays visible as printed.
 
 Use **Clean → EPUB cleanup → Clean EPUBs…** to save separate copies with repaired navigation, reader formatting and paragraph cleanup. For just one repeated line, enter its text in the same panel and select **Remove line…**. To adjust the settings for individual books, choose **EPUB** on the **Convert** tab and open **More options**.
 
@@ -121,6 +121,10 @@ If two books in a batch would get the same Kindle filename, the second gets a nu
 
 A PDF bookmark can point to a valid page that belongs to another chapter. Sōta Folio compares unmatched bookmarks with printed headings in the selected pages. When it finds a unique match, it moves the link and records the old and new page numbers in the conversion report. If several pages match, it keeps the original destination and flags the ambiguity. A chapter list you supply takes precedence.
 
+In scanned Chinese interviews, an occasional speaker keeps their name even if they share a surname with a frequent speaker. The converter preserves uncertain speaker labels and flags possible variants under **Please check** with their PDF pages. It automatically corrects only a narrow set of look-alike characters when the speaker credits and repeated dialogue support the change.
+
+**Details** and the saved report show the PDF page, original reading and replacement for automatic OCR corrections to speaker labels, repeated phrases, disputed lines, scan text and line breaks. Check doubtful changes against the original page. These records can include excerpts from your book.
+
 Some scanned Chinese books have a bookmark for each page. When the printed contents and chapter headings agree, Sōta Folio uses named parts, chapters and sections to rebuild the contents. Review any unconfirmed page numbers in the report. When OCR processes a name followed by a date range in parentheses, it tries to separate run-together words only if the name contains no spaces. Check unusual spellings in the preview.
 
 The converter also recognizes repeated divider headings, separates long chapter titles from body text, and keeps introductory sections that precede the first bookmark. For KFX, it looks for a reading start such as a preface or introduction while keeping the cover and contents accessible.
@@ -165,7 +169,7 @@ KFX previews use Boko to convert the book to EPUB in memory. Browser previews he
 
 ## Privacy
 
-Normal conversion, validation, and browser reading run locally. The reader uses a loopback address and keeps reading positions in your Windows local app data. API review requires a key and explicit permission. Saved conversion reports retain book file names and internal EPUB links. The report filter hides recognized local paths, including folders with spaces. It preserves ordinary slash notation such as phonetic transcriptions. Review the report for sensitive text before sharing it. AI review folders keep full paths so that a review can be resumed, so keep them private. Source documents, conversions, review folders, and credentials belong outside the repository.
+Normal conversion, validation, and browser reading run locally. The reader uses a loopback address and keeps reading positions in your Windows local app data. API review requires a key and explicit permission. Saved conversion reports retain book file names and internal EPUB links. The report filter hides recognized local paths, including folders with spaces. It preserves ordinary slash notation such as phonetic transcriptions and “and/or” in prose. Review the report for sensitive text before sharing it. AI review folders keep full paths so that a review can be resumed, so keep them private. Source documents, conversions, review folders, and credentials belong outside the repository.
 
 ## Windows downloads
 

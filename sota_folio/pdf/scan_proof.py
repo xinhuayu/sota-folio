@@ -33,7 +33,12 @@ def reviewed_lines(pages, profile, digest):
     return {"applied": len(pending), "skipped_pages": sorted(set(skipped))}
 
 
-def repeated_prose_fixes(pages):
+def record_change(log, page, rule, before, after):
+    if log is not None and before != after:
+        log.append(dict(page=page, rule=rule, before=before, after=after))
+
+
+def repeated_prose_fixes(pages, log=None):
     """Repair common shape confusions only in prose with strong book evidence."""
     pairs = {"自已": "自己", "间题": "问题"}
     counts = Counter()
@@ -58,11 +63,12 @@ def repeated_prose_fixes(pages):
                 text, count = re.subn(pattern, after, text)
                 if count:
                     edits[page] += count
+            record_change(log, page, "Repeated wording", row["text"], text)
             row["text"] = text
     return dict(edits)
 
 
-def resolve_lines(pages):
+def resolve_lines(pages, log=None):
     # Count only phrases relevant to disputed characters. Do not let changes
     # in one line become evidence for a later edit.
     pending = []
@@ -87,7 +93,10 @@ def resolve_lines(pages):
     for page, row, options in pending:
         text = row["text"]
         fixed = list(text)
+        speaker = SPEAKER.match(text)
         for i, char in enumerate(text):
+            if speaker and i < speaker.end():
+                continue  # Only the dedicated name check may change attribution.
             votes = Counter(s[i] for s in options)
             if (len(votes) == 1 or not all("一" <= c <= "鿿" for c in votes)
                     or not "一" <= char <= "鿿"
@@ -107,6 +116,7 @@ def resolve_lines(pages):
                 fixed[i] = leaders[0][0]
         candidate = "".join(fixed)
         if candidate != text:
+            record_change(log, page, "OCR consensus", text, candidate)
             row["text"] = candidate
             changes[page] += 1
     return dict(changes)
@@ -115,12 +125,13 @@ def resolve_lines(pages):
 SPEAKER = re.compile(r"^([\u3400-\u9fff]{2,3})[：:]")
 
 
-def speaker_labels(doc, pages, cfg):
+def speaker_labels(doc, pages, cfg, uncertain=None):
     """Limit corrections to repeated dialogue labels on scanned pages."""
     scans = sorted(pages & cfg.get("_plain_pages", set()))
     if len(scans) < 6:
         return {}
     counts = Counter()
+    locations = {}
     credits = [cfg.get("author") or ""]
     for p in scans:
         rows = cfg["_ocr_lines"].get(p)
@@ -130,19 +141,25 @@ def speaker_labels(doc, pages, cfg):
                 credits.append(re.sub(r"\s+", "", text))
             if m := SPEAKER.match(text):
                 counts[m[1]] += 1
+                locations.setdefault(m[1], set()).add(p)
     known = {name for name, n in counts.items() if n >= 10 and any(name in s for s in credits)}
     if len(known) < 2:
         return {}
     mapping = {}
-    for name in known:
-        variants = [v for v in counts if len(v) == len(name) and v[:-1] == name[:-1]]
+    # Frequency alone cannot distinguish a guest from a recognition error.
+    # Only normalize the rare look-alike in this direction. Even visually
+    # similar common given names can belong to different people.
+    for name in sorted(known):
+        variants = [v for v in counts if v[:-1] == name[:-1]]
         if len(variants) < 4 or len(set(variants) & known) != 1:
             continue
         for v in variants:
-            if v not in known and not any(v in s for s in credits) and (
-                    counts[v] <= counts[name] * .15 or
-                    (any(v[-1] in pair and name[-1] in pair for pair in ("飒飙飘飆", "琦琪", "伟纬", "洁浩")) and counts[v] <= counts[name]*1.3)):
+            if any(v in credit for credit in credits) or counts[v] > counts[name] * .15:
+                continue
+            if (v[-1], name[-1]) == ("眀", "明"):
                 mapping[v] = name
+            elif uncertain is not None:
+                uncertain[v] = sorted(locations[v])
     return mapping
 
 

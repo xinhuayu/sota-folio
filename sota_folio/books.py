@@ -323,6 +323,9 @@ def things_to_check(report):
     found = []
     if report.get("status") == "needs review" and not report.get("ocr_no_text"):
         found.append(Check("The saved book did not pass every check. Open it before copying it to a Kindle."))
+    for name, pages in (report.get("ocr_details") or {}).get("uncertain_speakers", {}).items():
+        where = ", ".join(map(str, pages))
+        found.append(Check(f"Check speaker {name} on PDF pages {where}. Kept the recognized name.", tuple(pages)))
     cleanup = report.get("pdf_cleanup") or {}
     removed = set(cleanup.get("removed_pages", ())) | {int(p) for p in report.get("download_lines_removed", {})}
     if removed:

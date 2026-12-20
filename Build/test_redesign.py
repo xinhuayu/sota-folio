@@ -344,9 +344,10 @@ term changes indepe-</p><p>ndently.</p>
             self.assertFalse(report["ocr_no_text"])
 
     def test_report_custom_paths(self):
-        for path in ("/srv/shared/Research/Book.pdf", "/custom/data/file", "/My Books/private.pdf", "file:///home/user/file"):
+        for path in ("/srv/shared/Research/Book.pdf", "/custom/data/file", "/My Books/private.pdf", "/Books and/or/private.pdf", "file:///home/user/file"):
             self.assertEqual(without_personal_paths("Unable to open " + path), "Unable to open [local path]")
-        for text in ("pronounced /kat.o/ in the north and then more text", "See /2.5 mg and/or 3",
+        for text in ("Removed: either /both of the and/or options here",
+                     "pronounced /kat.o/ in the north and then more text", "See /2.5 mg and/or 3",
                      "War / Peace", "OEBPS/Images/a.jpg", "https://example.org/a/b"):
             self.assertEqual(without_personal_paths(text), text)
 

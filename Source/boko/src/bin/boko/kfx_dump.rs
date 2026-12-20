@@ -9,6 +9,13 @@ use std::fs;
 /// Ion 1.0 Binary Version Marker
 const ION_BVM: [u8; 4] = [0xE0, 0x01, 0x00, 0xEA];
 
+// Raw media and fonts have an ENTY envelope but no Ion payload.
+// Decide from the entity type, never from the first bytes of a picture.
+fn raw_payload(kind: u32) -> bool {
+    use boko::kfx::symbols::KfxSymbol;
+    kind == KfxSymbol::Bcrawmedia as u32 || kind == KfxSymbol::Bcrawfont as u32
+}
+
 /// Arguments for the `boko kfx-dump` subcommand.
 #[derive(clap::Args, Debug)]
 pub struct KfxDumpArgs {
@@ -285,6 +292,10 @@ fn dump_kfx_container(data: &[u8], resolve: bool) -> IonResult<()> {
                 );
                 eprintln!("  Length: {entity_len}");
 
+                if raw_payload(type_idnum) {
+                    eprintln!("  Raw payload skipped");
+                    continue;
+                }
                 // Parse the entity
                 let abs_offset = header_len.saturating_add(entity_offset);
                 if abs_offset.saturating_add(entity_len) <= data.len() {
@@ -720,6 +731,9 @@ fn report_anchors(data: &[u8]) -> IonResult<()> {
         let Some(type_idnum) = read_u32_le(data, entry_offset + 4) else {
             continue;
         };
+        if raw_payload(type_idnum) {
+            continue;
+        }
         let Some(entity_offset) = read_u64_le(data, entry_offset + 8).map(|v| v as usize) else {
             continue;
         };
@@ -998,6 +1012,9 @@ fn report_navigation(data: &[u8]) -> IonResult<()> {
         let Some(type_idnum) = read_u32_le(data, entry_offset + 4) else {
             continue;
         };
+        if raw_payload(type_idnum) {
+            continue;
+        }
         let Some(entity_offset) = read_u64_le(data, entry_offset + 8).map(|v| v as usize) else {
             continue;
         };
@@ -1899,7 +1916,7 @@ fn build_maps(
         let abs_offset = header_len.saturating_add(entity_offset);
         let mut name: Option<String> = None;
 
-        if abs_offset.saturating_add(entity_len) <= data.len() {
+        if !raw_payload(type_idnum) && abs_offset.saturating_add(entity_len) <= data.len() {
             let entity_data = &data[abs_offset..abs_offset.saturating_add(entity_len)];
 
             // Check for ENTY format
@@ -4186,6 +4203,9 @@ fn report_locations(data: &[u8]) -> IonResult<()> {
         let Some(type_idnum) = read_u32_le(data, entry_offset + 4) else {
             continue;
         };
+        if raw_payload(type_idnum) {
+            continue;
+        }
         let Some(entity_offset) = read_u64_le(data, entry_offset + 8).map(|v| v as usize) else {
             continue;
         };

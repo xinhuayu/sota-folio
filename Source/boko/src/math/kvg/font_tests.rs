@@ -67,7 +67,8 @@ fn assert_baseline(data: &[u8], expected: &str, glyph_count: u16) {
     for c in " abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-=()[]∑∫√→⏞αβé𝑥𝑎𝑏𝑐𝑑𝑖𝑛\u{10ffff}".chars() {
         snapshot.push_str(&format!("U+{:X} {:?}\n", c as u32, font.glyph(c)));
     }
-    assert_eq!(snapshot, expected);
+    // Git may check out the text fixtures with Windows line endings.
+    assert_eq!(snapshot, expected.replace("\r\n", "\n"));
 }
 
 #[test]

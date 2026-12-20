@@ -145,6 +145,8 @@ def _convert_book(src,dest,cfg,force,report):
    navigation=report['validation']['navigation']
    if navigation['blank_spine_items_removed'] or navigation['contents_links_retargeted'] or navigation['opening_changed']:
     report['repairs'].append({'kind':'kfx_navigation', **navigation})
+   if notice:=navigation.get('position_notice'):
+    report['warnings'].append(notice)
    report['warnings'].extend(navigation['issues'])
    report['warnings'].extend(report['validation']['link_warnings'])
    omitted=report['validation']['missing_contents_entries']

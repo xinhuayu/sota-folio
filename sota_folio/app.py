@@ -591,7 +591,7 @@ class App:
             actions.append(("Preview", lambda: self.open_reader(output)))
         actions.extend([("Show file", lambda: self.show_file(output)),
                         ("Details", lambda: self.show_text("Details",
-                            f"{book.path}\nSaved to {output}\n{sizes}\n\n{conversion_summary(report)}"))])
+                            f"{book.path}\nSaved to {output}\n{sizes}\n\n{conversion_summary(report, full_corrections=True)}"))])
         action_row(area, actions, gap)
         if not book.active and self.suffix in model.KINDLE_COPY and not report.get("kindle_verified") and can_copy(report):
             ttk.Button(area, text="Retry Kindle copy" if report.get("kindle_error") else "Copy to Kindle",

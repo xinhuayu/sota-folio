@@ -1482,9 +1482,14 @@ def note_start(text, previous=None):
         return False
     bare = re.match(r"^(\d{1,3})\s+", value)
     if bare and previous:
+        if re.search(r"\b(?:vol|pp?|no|issue)\.?\s*$", previous, re.I):
+            return False
+        if re.match(r"^\s*[*†‡]", previous):
+            # The first numbered note need not follow a numeric sequence.
+            # A wrapped volume followed by a year is still a citation.
+            return value[bare.end():bare.end()+1].isalpha()
         prior = re.match(r"^\s*(\d{1,3})", previous)
-        return bool(prior and int(bare[1]) == int(prior[1]) + 1
-                    and not re.search(r"\b(?:vol|pp?|no|issue)\.?\s*$", previous, re.I))
+        return bool(prior and int(bare[1]) == int(prior[1]) + 1)
     return True
 
 

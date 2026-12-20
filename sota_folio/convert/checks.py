@@ -167,9 +167,11 @@ def without_personal_paths(value, home=None):
         r"""https?://[^\s<>"']+|(?<![\w:./])(?:[a-z]:[\\/]|\\\\|%USERPROFILE%[\\/]
         |file:/+|//(?=[\w.-]+/)|/(?=
             [\w.~@+-]+/[^\s/]
-            # A spaced folder name can resemble prose containing "and/or".
-            # Keep redacting when there is further path evidence, e.g. or/file.
-            |[^\W\d][\w.~@+-]*(?:[ ]+(?!and/or(?=\s|$))[\w.~@+-]+)+/[^\s/]
+            # Do not mistake slash compounds in running text for the
+            # second path component. A further slash or extension still wins.
+            |[^\W\d][\w.~@+-]*(?:[ ]+
+                (?!(?:(?:and|either)/or|output/results)(?=[\s,;:!?)]|[.](?:\s|$)|$))
+                [\w.~@+-]+)+/[^\s/]
             |[\w.-]+\.[a-z][a-z0-9]{0,9}\b(?!/)
         ))[^<>"'\r\n|;]*""",
         re.I | re.X)

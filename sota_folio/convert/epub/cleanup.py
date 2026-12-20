@@ -319,9 +319,7 @@ def replace_note_icons(trees, files, stats, *, join=True, kfx=False):
                             or not (repeated or reference_link or alt in INLINE_SYMBOLS)):
                         continue
                 blocks.add(block)
-            if kfx and repeated and not (note or symbol):
-                symbol = '※'
-                stats['generic_markers'] = stats.get('generic_markers', 0) + 1
+            # Repetition and size alone cannot distinguish a note from a custom glyph.
             if not (note or symbol):
                 img.set('style', 'display:inline!important;height:1em!important;width:auto;vertical-align:middle')
                 stats['inline_graphics'] = stats.get('inline_graphics', 0) + 1
@@ -591,8 +589,6 @@ def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,p
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
         if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
         removed_images = replace_note_icons(trees, files, stats, join=join, kfx=kfx)
-        if stats.get('generic_markers'):
-            warnings.append(f"Used ※ for {stats['generic_markers']} repeated small symbols that could not be identified. Compare with the source.")
         if stats.get('note_positions_estimated'):
             warnings.append(f"Check {stats['note_positions_estimated']} marker positions inferred from paragraph breaks. Convert the original PDF for precise placement.")
         if source_sections is not None:

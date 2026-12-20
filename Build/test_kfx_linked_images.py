@@ -95,9 +95,67 @@ def check_links(archive, expected):
     assert found == expected, found
 
 
+def check_repeated_glyphs(root):
+    from io import BytesIO
+    from unittest.mock import patch
+    from sota_folio.convert.pipeline import convert_book
+
+    original, source = root / "layout.epub", root / "glyphs.epub"
+    make_epub(original)
+    glyph = Image.new("RGB", (24,24), "white")
+    draw = ImageDraw.Draw(glyph)
+    for x in (3,6,13,17,20):
+        draw.line((x,3,x,21), fill="black")
+    for y in (5,11,19):
+        draw.line((2,y,22,y), fill="black")
+    buf = BytesIO()
+    glyph.save(buf, "PNG")
+    with ZipFile(original) as inp, ZipFile(source, "w") as out:
+        for name in inp.namelist():
+            data = inp.read(name)
+            if name == "OEBPS/body.xhtml":
+                data = data.replace(b"</body>", ('<p>前面的文字<img src="diagram.png"/>后面的文字</p>' * 4 + '</body>').encode())
+                data = data.replace(b'src="diagram.png" alt="Axis labels"', b'src="table.png" alt="Axis labels"')
+            if name == "OEBPS/diagram.png":
+                data = buf.getvalue()
+            out.writestr(name, data)
+    with patch("sota_folio.convert.epub.cleanup._read_note_icons", return_value={}):
+        for ext in ("epub", "kfx"):
+            dest = root / ("kept." + ext)
+            report = convert_book(source, dest, {"optimize_images": False})
+            assert report["status"] == "passed", report.get("warnings")
+            if ext == "kfx":
+                saved = root / "roundtrip.epub"
+                _run("convert", "--quiet", dest, saved)
+                dest = saved
+            with ZipFile(dest) as book:
+                prose, artwork = text_and_images(book)
+                assert "※" not in prose and prose.count("前面的文字后面的文字") == 4
+                assert sum(n for (digest, _), n in artwork.items() if digest == sha256(buf.getvalue()).digest()) == 4
+
+
+def check_position_diagnostics(root):
+    from unittest.mock import patch
+    from sota_folio.convert.kfx import positions
+    from sota_folio.convert.pipeline import convert_book
+    source = root / "links.epub"
+    make_epub(source)
+    with patch.object(positions, "_run", side_effect=ValueError("panic\\n" + "entity listing" * 200)):
+        report = convert_book(source, root / "unavailable.kfx")
+    assert report["status"] == "passed", report.get("warnings")
+    assert report["warnings"] == ["Native KFX link positions could not be checked."], report["warnings"]
+    assert "anchors_checked" not in report["validation"]["navigation"]
+    with patch.object(positions, "check_positions", side_effect=ValueError("bad offset")):
+        report = convert_book(source, root / "mismatch.kfx")
+    assert report["status"] == "needs review"
+    assert any("bad offset" in msg for msg in report["warnings"])
+
+
 def main():
     with TemporaryDirectory(prefix="kfx-linked-images-test-") as folder:
         root = Path(folder)
+        check_repeated_glyphs(root)
+        check_position_diagnostics(root)
         for linked_only in (False, True):
             work = root / str(linked_only)
             work.mkdir()

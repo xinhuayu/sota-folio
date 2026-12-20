@@ -68,6 +68,18 @@ The first command opens the multi-format conversion help. The second opens the P
 | [Source/boko](../Source/boko) | Modified Rust KFX writer |
 | [Build](../Build) | Build scripts, Windows USB helper source, and regression checks |
 
+## Verify changes to Boko
+
+Run the Rust tests from the repository root with the Windows Rust toolchain. Rebuild the local helper before running the application tests so that the Python checks use the revised executable.
+
+```powershell
+cargo test --manifest-path .\Source\boko\Cargo.toml --locked --no-fail-fast
+.\Build\Prepare-Windows.ps1
+.\runtime\python.exe -B -X utf8 -m Build.build check
+```
+
+The resolved KFX dump reads structured Ion entities and skips raw media and font payloads. The Rust regression checks that links and anchors remain visible in a book with artwork. The application tests also distinguish an unavailable diagnostic from a position mismatch and check that repeated unknown glyphs survive an EPUB and KFX round trip. Existing KFX repairs must stop if the diagnostic cannot verify the result.
+
 ## Rebuild a local portable copy
 
 For changes to the Python code, documentation or screenshots, open PowerShell in the extracted **Sota Folio** folder. Keep a backup of any previous ZIP in `dist`. Use the included runtime and native helpers to run the checks and build the portable archive.

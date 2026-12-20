@@ -465,9 +465,12 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         )
     except (ValueError, OSError, KeyError, AttributeError, ET.ParseError) as error:
         navigation["issues"] = ["Could not check the saved KFX reading order and links: " + str(error)]
-    from .positions import check_positions, preview_trees
+    from .positions import DumpUnavailable, check_positions, preview_trees
     try:
         navigation.update(check_positions(generated, preview_trees(roundtrip), prepared=prepared))
+    except DumpUnavailable as error:
+        # A missing optional diagnostic is different from a confirmed bad target.
+        navigation["position_notice"] = str(error)
     except (ValueError, OSError, KeyError, IndexError, TypeError, ET.ParseError, BadZipFile) as error:
         navigation["issues"].append("Could not verify native KFX link positions: " + str(error))
     if svg_warning:

@@ -50,8 +50,19 @@ def find(root, path):
     return posixpath.normpath(posixpath.join(posixpath.dirname(root), unquote(path)))
 
 
+class DumpUnavailable(ValueError):
+    """The diagnostic process failed before it could validate any positions."""
+
+
+def _diagnostic(*args):
+    try:
+        return _run("kfx-dump", *args)
+    except (ValueError, OSError):
+        raise DumpUnavailable("Native KFX link positions could not be checked.") from None
+
+
 def dump(path):
-    s = _run("kfx-dump", path, "-r")
+    s = _diagnostic(path, "-r")
     anchors = [
         (a, int(e), int(o or 0))
         for a, e, o in re.findall(
@@ -125,7 +136,7 @@ def resolve_sections(path, rows, loc):
     # A section and its first visible element can share a start position.
     if any(e not in loc for _, e, _ in rows):
         for ids in re.findall(
-            r"EIDs: \[([\d, ]+)\]", _run("kfx-dump", path, "-f", "positions")
+            r"EIDs: \[([\d, ]+)\]", _diagnostic(path, "-f", "positions")
         ):
             seq = list(map(int, ids.split(",")))
             if (

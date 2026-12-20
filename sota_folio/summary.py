@@ -25,7 +25,7 @@ def removed_text(pages, limit=12):
     return result
 
 
-def conversion_summary(report):
+def conversion_summary(report, *, full_corrections=False):
     if "pdf_watermarks" in report:
         return (
             f"{report['pdf_watermarks']} text overlays removed from "
@@ -102,7 +102,13 @@ def conversion_summary(report):
         if cleanup["removed_pages"]:
             summary += f"\nVerified watermark removal on {len(cleanup['removed_pages'])} PDF pages"
     if details := report.get("ocr_details"):
-        for edit in details.get("corrections", ()):
+        edits = details.get("corrections", ())
+        if edits:
+            count = f"{len(edits)} OCR corrections" if len(edits) != 1 else "1 OCR correction"
+            summary += "\n" + count
+            if len(edits) > 5:
+                summary += (" · Remaining changes below" if full_corrections else " · Showing the first 5. See Details for the full list.")
+        for edit in edits[:5]:
             summary += f"\nPDF page {edit['page']} · {edit['rule']} · {edit['before']} → {edit['after']}"
         if details.get("paper_whitened_pages"):
             summary += f"\nPaper whitened for OCR on {len(details['paper_whitened_pages'])} pages"
@@ -179,4 +185,9 @@ def conversion_summary(report):
         summary += "\n\nReview the converted book against the source.\n" + preview[:650]
     if report.get("report_path"):
         summary += "\n\nConversion report · " + report["report_path"]
+    if full_corrections and (remaining := (report.get("ocr_details") or {}).get("corrections", ())[5:]):
+        summary += "\n\nRemaining OCR corrections\n" + "\n".join(
+            f"PDF page {edit['page']} · {edit['rule']} · {edit['before']} → {edit['after']}"
+            for edit in remaining
+        )
     return summary

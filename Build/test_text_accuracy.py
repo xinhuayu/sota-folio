@@ -283,6 +283,32 @@ class TextAccuracy(unittest.TestCase):
         self.assertEqual(changes, [dict(page=1, rule="Speaker", before="李眀", after="李明")])
         self.assertIn("PDF page 1 · Speaker · 李眀 → 李明", conversion_summary(report))
 
+    def test_compact_corrections_keep_full_details(self):
+        from sota_folio.summary import conversion_summary
+        edits = [dict(page=i, rule="Line break", before="word-", after="word") for i in range(1, 1001)]
+        report = dict(output_bytes=1024, ocr_details={"corrections": edits})
+        preview = conversion_summary(report)
+        self.assertIn("1000 OCR corrections", preview)
+        self.assertEqual(preview.count("PDF page "), 5)
+        self.assertIn("PDF page 5 ·", preview)
+        details = conversion_summary(report, full_corrections=True)
+        self.assertEqual(details.count("PDF page "), 1000)
+        self.assertIn("PDF page 1000 ·", details)
+        self.assertEqual(len(report["ocr_details"]["corrections"]), 1000)
+
+    def test_numbered_note_after_symbol(self):
+        from sota_folio.pdf.converter import join_note_rows, note_start
+        for symbol in "*†‡":
+            first = symbol + " Jones"
+            lines = [first, "12 Smith", "13 Chan"]
+            events = [(i, "line", {"text": s, "note": True}, 20, 300) for i,s in enumerate(lines)]
+            result = list(join_note_rows(events, set(), None, True, set(), set()))
+            self.assertEqual([e[2]["text"] for e in result], lines)
+            self.assertTrue(note_start("12 张三", first))
+            self.assertFalse(note_start("12 (1998)", first))
+            self.assertFalse(note_start("12 Smith", first + ", vol."))
+        self.assertFalse(note_start("12 Smith", "3 Lee"))
+
     def test_small_repeated_markers_use_prose_context(self):
         from sota_folio.convert.epub.cleanup import replace_note_icons, text
         from unittest.mock import patch
@@ -312,10 +338,10 @@ class TextAccuracy(unittest.TestCase):
             with patch("sota_folio.convert.epub.cleanup._read_note_icons", return_value={}):
                 replace_note_icons({"x.xhtml":tree}, files, stats, kfx=kfx)
             self.assertEqual(text(tree).count("正文▲应当继续"), 3)
-            self.assertEqual(text(tree).count("※"), 3 if kfx else 0)
+            self.assertNotIn("※", text(tree))
             self.assertEqual(len(tree.findall(".//figure")), 3)
             self.assertEqual(stats["paragraphs_joined"], 6)
-            self.assertEqual(len(tree.findall(".//img")), 3 if kfx else 6)
+            self.assertEqual(len(tree.findall(".//img")), 6)
 
     def test_note_images_preserve_links_and_skip_math(self):
         from sota_folio.convert.epub.cleanup import replace_note_icons, text

@@ -265,3 +265,38 @@ fn opening_skips_blank_and_copyright_pages_when_there_is_no_landmark() {
     assert_eq!(start.label, "Introduction");
     assert_eq!(start.href, intro.href);
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn resolved_dump_skips_raw_images_and_keeps_link_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("illustrated.kfx");
+    let book = EpubBuilder::new("Document 04")
+        .doc(Doc::new(
+            "first.xhtml",
+            "First",
+            r##"<p><a href="second.xhtml#note">See note</a></p><img src="images/mark.png" alt="Mark"/>"##,
+        ))
+        .doc(Doc::new("second.xhtml","Notes",r#"<p id="note">Note text</p>"#))
+        .image("images/mark.png", tiny_png())
+        .nav(vec![Nav::new("First","first.xhtml"),Nav::new("Notes","second.xhtml")])
+        .book();
+    let mut bytes = Cursor::new(Vec::new());
+    KfxExporter::new()
+        .export_with_warnings(&book, &mut bytes)
+        .unwrap();
+    std::fs::write(&path, bytes.into_inner()).unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_boko"))
+        .arg("kfx-dump")
+        .arg(&path)
+        .arg("-r")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{log}");
+    assert!(log.contains("Raw payload skipped"));
+    let dump = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        dump.contains("anchor_name:") && dump.contains("link_to:") && dump.contains("position:")
+    );
+}

@@ -137,9 +137,18 @@ def compare_epub(expected, cleaned, report):
             pictures = set(mapping["image_only_pages"]) | set(report.get("layout_image_pages", []))
             pictures.update(report.get("rendered_artwork_pages", []))
             pictures.update(report.get("text_table_pages", []))
+            # The source map remains verbatim for PDF review. Compare the
+            # same script that cleanup emitted, preserving genuine gap checks.
+            normalize = fold
+            if report.get("cleanup", {}).get("simplified_characters"):
+                from .epub.chinese import simplify
+
+                def normalize(value):
+                    return fold(simplify(value))
+
             for page, record in mapping["pages"].items():
                 checkpoint()
-                lines = [fold(item["text"]) for item in record["lines"]]
+                lines = [normalize(item["text"]) for item in record["lines"]]
                 lines = [line for line in lines if len(line) >= 12]
                 size = sum(map(len, lines))
                 if size < 60 or int(page) in pictures:

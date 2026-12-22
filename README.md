@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.7
+# Sōta Folio 1.3.8
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,7 +12,9 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
-- **Vertical Chinese OCR in 1.3.7.** Open a scanned PDF and leave **Text direction in PDF** on **Auto**. Sōta Folio reads vertical columns from right to left and produces horizontal text that wraps at your chosen font size. For poetry or sparse pages, select **Vertical Chinese**. Select **Horizontal** to disable reordering.
+- **Vertical Chinese scans in 1.3.8.** Sōta Folio recovers more punctuation in unevenly spaced columns, including paired parentheses. It uses recurring margin positions to identify page numbers and checks printed chapter headings against bookmarks to avoid duplicates.
+- **Simplified Chinese output in 1.3.8.** The converter recognizes additional traditional character forms and compares the output with OCR text in the same script. The original OCR stays available for review. Check names, quotations and poetry against the scan, especially where the print is faint.
+- **Text direction.** Open a scanned PDF and leave **Text direction in PDF** on **Auto**. Sōta Folio reads vertical columns from right to left and produces horizontal text that wraps at your chosen font size. For poetry or sparse pages, select **Vertical Chinese**. Select **Horizontal** to disable reordering.
 - **Optional Simplified Chinese.** Under **More options**, turn on **Convert Traditional Chinese to Simplified** for the selected book. By default the app keeps the recognized script. The setting leaves images and link targets unchanged.
 - **Cleaner English scans.** The converter checks embedded OCR and newly recognized text for stray pen marks, misread parentheses and missing spaces. It compares suspect page numbers with nearby pages and lets reviewers exclude individual scan fragments from the same PDF.
 - **A redesigned workspace** groups conversion, cleanup, compression and reading into four tabs. Set options per book, stop after the current book or cancel a batch.

@@ -71,6 +71,84 @@ def _dot(cell):
     return "，" if mark.width <= 13 else None
 
 
+def _arc(cell):
+    """Paired curved brackets in vertical type. Reject flat horizontal strokes."""
+    box = cell.getbbox()
+    if not box:
+        return None
+    mark = cell.crop(box)
+    w, h = mark.size
+    if not (17 <= w <= 27 and 5 <= h <= 11):
+        return None
+
+    def level(left, right):
+        ys = [y for y in range(h) for x in range(left, right) if mark.getpixel((x, y))]
+        return median(ys) if ys else None
+
+    a, b, c = level(0, 4), level(w // 2 - 2, w // 2 + 3), level(w - 4, w)
+    if None in (a, b, c) or abs(a - c) > 2:
+        return None
+    if min(a, c) - b >= 2.5:
+        return "（"
+    if b - max(a, c) >= 2.5:
+        return "）"
+    return None
+
+
+def _spaced_marks(ink, projection, text):
+    """Some presses give commas extra space. Align isolated dots to Han runs."""
+    if len(text) < 10 or not all(HAN.fullmatch(c) for c in text):
+        return text
+    runs = "".join("1" if n else "0" for n in projection)
+    dots = []
+    for match in re.finditer("1+", runs):
+        start, end = match.span()
+        if not 4 <= end - start <= 14 or start < 6 or end + 6 > len(runs):
+            continue
+        if "1" in runs[start - 6 : start] + runs[end : end + 6]:
+            continue
+        symbol = _dot(ink.crop((0, start, 27, end)))
+        if symbol:
+            dots.append((start, end, symbol))
+    if len(dots) < 2:
+        return text
+    # Fit each run independently. A missed quote or glyph shifts every
+    # later mark, so require both clean boundaries and the exact Han count.
+    result = []
+    last = pos = 0
+    for end, following, symbol in dots + [(len(runs), len(runs), "")]:
+        while last < end and not projection[last]:
+            last += 1
+        while end > last and not projection[end - 1]:
+            end -= 1
+        span = end - last
+        if span > 0:
+            fits = []
+            for count in range(max(1, span // 30), int(span / 22) + 2):
+                best = float("inf")
+                for head in range(5):
+                    for tail in range(5):
+                        step = (span + head + tail) / count
+                        if not 22.5 <= step <= 30:
+                            continue
+                        cost = sum(
+                            projection[round(last - head + j * step)] for j in range(1, count)
+                        ) / max(1, count - 1)
+                        best = min(best, cost + 0.1 * abs(step - 27))
+                fits.append((best, count))
+            cost, count = min(fits)
+            if cost > 2 or pos + count > len(text):
+                return text
+            result.append(text[pos : pos + count])
+            pos += count
+        elif symbol:
+            return text
+        if symbol:
+            result.append(symbol)
+            last = following
+    return "".join(result) if pos == len(text) else text
+
+
 def recover(image, row, scale, pitch):
     """Fit cell boundaries to whitespace. Reject unaccounted cells or glyphs."""
     text = row["text"]
@@ -110,18 +188,24 @@ def recover(image, row, scale, pitch):
         return text
     edges = best[1]
     marks = {}
+    arcs = {}
     for i, (start, end) in enumerate(zip(edges, edges[1:])):
         if sum(projection[start + 3 : end - 3]) <= 88:
-            symbol = _dot(ink.crop((0, start + 3, 27, end - 3)))
+            cell = ink.crop((0, start + 3, 27, end - 3))
+            symbol = _dot(cell)
+            if bracket := _arc(cell):
+                arcs[i] = bracket
             if symbol:
                 marks[i] = symbol
+    if list(arcs.values()) == ["（", "）"] and len(marks) + 2 == len(edges) - 1 - len(text):
+        marks.update(arcs)
     if len(marks) < len(edges) - 1 - len(text):
-        return text
+        return _spaced_marks(ink, projection, text)
     result = []
     pos = 0
     for i in range(len(edges) - 1):
         if i in marks and (pos == len(text) or not MARK.match(text[pos])):
-            if not result or MARK.match(result[-1]):
+            if not result or (MARK.match(result[-1]) and marks[i] != "（"):
                 return text
             result.append(marks[i])
         elif pos < len(text):
@@ -142,16 +226,29 @@ def prepare(page, rows, stats):
     ]
     if not body:
         body = rows
-    widths = [r["right"] - r["x"] for r in body]
-    ratios = sorted((r["bottom"] - r["y"]) / len(r["text"]) for r in body if r["text"])
-    pitch = min(median(widths), ratios[len(ratios) // 6]) if ratios else median(widths)
+
+    def estimate(sample):
+        widths = [r["right"] - r["x"] for r in sample]
+        ratios = sorted((r["bottom"] - r["y"]) / len(r["text"]) for r in sample if r["text"])
+        return min(median(widths), ratios[len(ratios) // 6]) if ratios else median(widths)
+
+    pitch = estimate(body)
+    # A short running title can bias sparse leaves. Only override a clear
+    # outlier; verse and short columns retain the original grid.
+    long_columns = [r for r in body if r["bottom"] - r["y"] >= page.rect.height * 0.6]
+    if len(long_columns) >= 2:
+        body_pitch = estimate(long_columns)
+        if pitch < 0.85 * body_pitch:
+            pitch = body_pitch
     top = sorted(r["y"] for r in body)[len(body) // 6]
     bottom = max(r["bottom"] for r in body)
     scale = min(2.7, 3200 / max(page.rect.width, page.rect.height))
     image = None
     if 14 <= pitch * scale <= 256:
         try:
-            pm = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+            pm = page.get_pixmap(
+                matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False
+            )
             image = Image.frombytes("L", (pm.width, pm.height), pm.samples)
         except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
             stats.setdefault("vertical_punctuation_skipped", []).append(page.number + 1)
@@ -162,7 +259,9 @@ def prepare(page, rows, stats):
         row["vertical_start"] = (
             row["y"] > top + pitch * 1.2
             or bool(
-                previous and previous["y"] > top + pitch * 4 and row["y"] < previous["y"] - pitch * 2
+                previous
+                and previous["y"] > top + pitch * 4
+                and row["y"] < previous["y"] - pitch * 2
             )
             or bool(previous and previous["bottom"] < bottom - pitch * 1.6)
         )
@@ -191,9 +290,13 @@ def prepare(page, rows, stats):
                     x, y, r, b = bounds
                     if 3 <= r - x <= 7 and b - y >= 17 and 19 <= x + r <= 35:
                         widths = [mask.crop((x, j, r, j + 1)).histogram()[255] for j in range(y, b)]
-                        if max(widths[:7]) > min(widths[-9:-4]) and max(widths[-4:]) > max(widths[:7]):
+                        if max(widths[:7]) > min(widths[-9:-4]) and max(widths[-4:]) > max(
+                            widths[:7]
+                        ):
                             restored = restored[:-1] + "！"
-                            stats["vertical_exclamations"] = stats.get("vertical_exclamations", 0) + 1
+                            stats["vertical_exclamations"] = (
+                                stats.get("vertical_exclamations", 0) + 1
+                            )
             if restored != original:
                 row["text"] = restored
                 stats["vertical_marks_added"] = (
@@ -201,6 +304,13 @@ def prepare(page, rows, stats):
                 )
         previous = row
     return rows
+
+
+def _historical_terms(text):
+    """Resolve similar metal-type glyphs only with a collection or portrait cue."""
+    text = re.sub(r"南董殿(?=所[藏收]|藏[畫画像])", "南薰殿", text)
+    text = re.sub(r"探自(?=南薰殿所[藏收])", "採自", text)
+    return re.sub(r"(?<=所藏)[臺台]賢(?=[畫图圖画]?[冊册像])", "聖賢", text)
 
 
 def consensus(rows, counts, log, number):
@@ -253,13 +363,64 @@ def identify(doc, pages, stats, log, checked, *, forced=False):
     for n in checked(sorted(selected)):
         consensus(pages[n], counts, log, n)
         pages[n] = prepare(doc[n - 1], pages[n], stats)
+        for row in pages[n]:
+            before = row["text"]
+            after = _historical_terms(before)
+            if after != before:
+                from .scan_proof import record_change
+
+                record_change(log, n, "Historical collection OCR", before, after)
+                row["text"] = after
+    _folio_slots(doc, pages, selected)
     stats["vertical_pages"] = sorted(selected)
     return selected
 
 
+def _folio_slots(doc, pages, selected):
+    """Learn each outer margin from recurring, legible page numbers."""
+    samples = {False: [], True: []}
+    candidates = []
+    for n in sorted(selected):
+        rect = doc[n - 1].rect
+        rows = pages[n]
+        body = [
+            r
+            for r in rows
+            if r["bottom"] - r["y"] > rect.height * 0.55 and len(HAN.findall(r["text"])) >= 12
+        ]
+        if len(body) < 2:
+            continue
+        left, right = min(r["x"] for r in body), max(r["right"] for r in body)
+        size = median(r["size"] for r in body)
+        for r in rows:
+            x = (r["x"] + r["right"]) / (2 * rect.width)
+            y = r["y"] / rect.height
+            if not (x < 0.23 or x > 0.77) or not 0.62 < y < 0.83:
+                continue
+            if (r["right"] > left and r["x"] < right) or r["size"] > 1.1 * size:
+                continue
+            if not 1 <= len(r["text"]) <= 4 or r["bottom"] - r["y"] > 2.5 * size:
+                continue
+            side = x > 0.5
+            candidates.append((r, side, x, y))
+            if FOLIO.fullmatch(r["text"]):
+                samples[side].append((n, x, y, r["text"]))
+    for side, group in samples.items():
+        if len({a[0] for a in group}) < 5 or len({a[3] for a in group}) < 4:
+            continue
+        mid_x, mid_y = median(a[1] for a in group), median(a[2] for a in group)
+        if sum(abs(a[1] - mid_x) < 0.025 and abs(a[2] - mid_y) < 0.025 for a in group) < 0.75 * len(
+            group
+        ):
+            continue
+        for row, edge, x, y in candidates:
+            if edge == side and abs(x - mid_x) < 0.035 and abs(y - mid_y) < 0.025:
+                row["folio_slot"] = True
+
+
 def margins(rows, rect, titles):
     """Paired running title and page number outside the main type area."""
-    removed = set()
+    removed = {id(r) for r in rows if r.get("folio_slot") and FOLIO.fullmatch(r["text"])}
     main = [
         r
         for r in rows
@@ -282,14 +443,17 @@ def margins(rows, rect, titles):
             continue
         if row["x"] > 0.28 * rect.width and row["right"] < 0.72 * rect.width:
             continue
-        if not 0.125 * rect.height < row["y"] < 0.29 * rect.height or row["bottom"] > rect.height * 0.62:
+        if (
+            not 0.125 * rect.height < row["y"] < 0.29 * rect.height
+            or row["bottom"] > rect.height * 0.62
+        ):
             continue
         paired = [
             r
             for r in rows
             if abs(r["x"] - row["x"]) < size * 0.55
             and 0.62 * rect.height < r["y"] < 0.86 * rect.height
-            and FOLIO.fullmatch(r["text"])
+            and (FOLIO.fullmatch(r["text"]) or r.get("folio_slot"))
         ]
         similar = any(
             other["size"] > row["size"] * 1.5
@@ -309,6 +473,19 @@ def match_heading(lines, title, key):
     """Only repair a unique numbered heading at the bookmarked destination."""
     match = re.fullmatch(r"[（(](\d+)[）)]\s*(.+)", title)
     if not match:
+        # A faint horizontal stroke can turn 二 into 一. Require a unique
+        # whole-column title at the opening, never a substring of prose.
+        numbered = re.fullmatch(r"([一二三])\s+(.+)", title)
+        if numbered:
+            label = key(numbered[2])
+            if len(label) >= 6:
+                hits = [
+                    i
+                    for i, row in enumerate(lines)
+                    if (value := key(row["text"])) and value[0] in "一二三" and value[1:] == label
+                ]
+                if len(hits) == 1 and hits[0] < 3:
+                    return hits[0], hits[0] + 1
         return None
     number, label = match.groups()
     wanted = key(label)
@@ -349,7 +526,9 @@ def contents_pages(headings, selected, pages, key):
                 break
             rows = [r["text"] for r in pages[number] if r["bottom"] - r["y"] > r["size"] * 2]
             entries = [t for t in rows if len(HAN.findall(t)) >= 3]
-            if any(len(HAN.findall(r["text"])) >= 3 and r["text"] not in entries for r in pages[number]):
+            if any(
+                len(HAN.findall(r["text"])) >= 3 and r["text"] not in entries for r in pages[number]
+            ):
                 break
             # Never erase a paragraph merely because it shares a leaf with a list.
             if (

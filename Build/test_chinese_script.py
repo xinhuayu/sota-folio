@@ -10,6 +10,42 @@ from sota_folio.books import Book, Settings, conversion_config, SHARED_FIELDS
 from sota_folio.convert.pipeline import convert_book
 
 
+def check_script_coverage(simplify):
+    import json
+    from sota_folio.convert.checks import compare_epub, source_section
+
+    lines = [
+        "舊時圖書館還收藏許多關於傳統藝術的歷史記錄",
+        "讀者對於這些著作與詩詞的來源經過詳細調查",
+        "後來學者們將觀察到的現象寫成說明傳給後人",
+    ]
+    mapping = {
+        "image_only_pages": [],
+        "pages": {"1": {"lines": [{"text": v} for v in lines]}},
+    }
+    report = {"pdf_cleanup": {}, "cleanup": {"simplified_characters": 30}}
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "scan.epub"
+        for indices in ((0, 1, 2), (0, 2), (1,)):
+            text = simplify("".join(lines[i] for i in indices))
+            body = f'<html><body><p data-source-pages="1">{text}</p></body></html>'
+            with ZipFile(path, "w") as z:
+                z.writestr(
+                    "META-INF/container.xml",
+                    '<container><rootfile full-path="book.opf"/></container>',
+                )
+                z.writestr(
+                    "book.opf",
+                    '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>',
+                )
+                z.writestr("a.xhtml", body)
+                z.writestr("OEBPS/source-map.json", json.dumps(mapping))
+            result = compare_epub({"a.xhtml": source_section(ET.fromstring(body))}, path, report)
+            assert result["pdf_pages_checked"] == 1, result
+            assert result["low_coverage_pages"] == ([1] if len(indices) == 1 else []), result
+            assert result["possible_gap_pages"] == ([1] if len(indices) == 2 else []), result
+
+
 def main():
     assert "simplify_chinese" not in SHARED_FIELDS
     if sys.platform != "win32":
@@ -17,6 +53,12 @@ def main():
     from sota_folio.convert.epub.chinese import convert_tree, simplify
 
     assert simplify("詩人眞爲藝術幷") == "诗人真为艺术并"
+    assert simplify("對於後來的著作，什麽時候？") == "对于后来的著作，什么时候？"
+    assert (
+        simplify("於菟、於右任、https://example.org/後") == "於菟、於右任、https://example.org/後"
+    )
+    assert simplify("顯著，著名，讀著") == "显著，著名，读着"
+    check_script_coverage(simplify)
     html = ET.fromstring(
         '<html lang="zh-TW"><body><a href="書.xhtml#詩">藝術</a>體<code>詩</code><span lang="ja">國</span></body></html>'
     )

@@ -242,6 +242,8 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
                             continue
                         lines.append(dict(text=row["text"].strip().translate(PRINT_LETTERS), **coords,
                                           size=coords["bottom"] - coords["y"], words=[]))
+                        if row.get("upright"):
+                            lines[-1]["upright"] = row["upright"]
                         if row.get("alternatives"):
                             lines[-1]["alternatives"] = row["alternatives"]
                     for key in ("uncertain", "retried", "changed"):

@@ -19,6 +19,8 @@ The pack contains the Small detector and recognizer and the Medium recognizer. M
 
 | Option | Behavior |
 |---|---|
+| `text_direction="auto"` | Detect vertical Chinese on individual Chinese OCR pages. Use `"vertical"` to force right-to-left column order for the selected scans or `"horizontal"` to disable it. Set the OCR language to Auto or Chinese for vertical text. |
+| `simplify_chinese=True` | In `convert_book`, convert Chinese text, navigation labels and title metadata offline using Windows. Defaults to false. Resource filenames, fragment IDs, image pixels and original PDF coordinates stay intact. |
 | `ocr_engine="auto"` | Sample up to 15 pages per PDF. Prefer Windows OCR when substantive digital pages outnumber scan backgrounds. Otherwise prefer PaddleOCR. |
 | `ocr_engine="paddle"` | Prefer Small with Medium retries for Chinese, English and Japanese. Use Windows OCR for other languages and pages without enough usable text. |
 | `ocr_engine="windows"` | Use Windows OCR directly. |

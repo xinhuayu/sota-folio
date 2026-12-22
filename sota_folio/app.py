@@ -809,6 +809,8 @@ class App:
             self.page_total.pack(side="left", padx=5)
             label("Language")
             choice("language", {name: name for name in model.LANGUAGES})
+            label("Text direction in PDF")
+            choice("text_direction", model.TEXT_DIRECTIONS)
         label("Pictures")
         choice("pictures", {name: value for name, value in model.PICTURES.items()
                             if self.suffix == ".kfx" or value not in model.KFX_PICTURES})
@@ -830,6 +832,8 @@ class App:
                 tick("keep_scans", "Keep full-page scans beside the text")
                 tick("skip_blank", "Skip blank scanned pages")
                 tick("clean_paper", "Whiten paper for recognition only")
+            if book.path.suffix.lower() != ".kfx":
+                tick("simplify_chinese", "Convert Traditional Chinese to Simplified")
             tick("reader_formatting", "Use reader formatting")
             tick("join_paragraphs", "Join broken words and paragraphs")
             tick("remove_ads", "Remove ads, download stamps and watermarks")

@@ -527,7 +527,7 @@ def repair_symbols(tree, path, stats, warnings):
         warnings.append(f'{path}: marked {count} unknown symbol(s) with □. Check against the source ({codes}).')
 
 
-def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,kept=(),marker=""):
+def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,kept=(),marker=""):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src,dest=Path(source).resolve(),Path(destination).resolve()
@@ -591,6 +591,21 @@ def clean_epub(source,destination,*,source_sections=None,reader=True,join=True,p
         removed_images = replace_note_icons(trees, files, stats, join=join, kfx=kfx)
         if stats.get('note_positions_estimated'):
             warnings.append(f"Check {stats['note_positions_estimated']} marker positions inferred from paragraph breaks. Convert the original PDF for precise placement.")
+        if simplify_chinese:
+            from .chinese import convert_tree, simplify
+            count = convert_tree(pkg, 'opf')
+            for tree in checked(trees.values()):
+                count += convert_tree(tree, 'html')
+            for item in manifest:
+                if item.get('media-type') == 'application/x-dtbncx+xml':
+                    path = reference(package_path, item.get('href', ''))
+                    if path in files:
+                        ncx = parse_book_xml(files[path], path, stats)
+                        count += convert_tree(ncx, 'ncx')
+                        files[path] = ET.tostring(ncx, encoding='utf-8', xml_declaration=True)
+            marker = simplify(marker)
+            kept = {simplify(value) for value in kept}
+            stats['simplified_characters'] = count
         if source_sections is not None:
             from sota_folio.convert.checks import source_section
             paths = {item.get("id"): reference(package_path, item.get("href", "")) for item in manifest}

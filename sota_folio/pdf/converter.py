@@ -1,5 +1,6 @@
 """Local conversion from PDF to EPUB or AZW3, and from EPUB to AZW3."""
 from sota_folio.cancellation import checked
+from sota_folio.pdf import vertical
 
 import argparse
 import hashlib
@@ -92,6 +93,7 @@ FIELDS = {
     "ocr",
     "ocr_language",
     "ocr_engine",
+    "text_direction",
     "ocr_start_page",
     "clean_ocr_background",
     "skip_blank_pages",
@@ -140,6 +142,7 @@ def load_config(path, pages):
         raise ValueError("title and author must be strings")
     if cfg.get("columns", "auto") not in ("auto", "single", "two"):
         raise ValueError("columns must be auto, single, or two")
+    vertical.direction(cfg)
     if cfg.get("ocr_engine", "auto") not in ("auto", "windows", "paddle"):
         raise ValueError("ocr_engine must be auto, windows or paddle")
     if cfg.get("ocr", "auto") not in ("auto", "off", "force"):
@@ -1131,6 +1134,14 @@ def page_lines(page, cfg, *, notes=None):
     if discarded and "_removed_notices" in cfg:
         cfg["_removed_notices"][page.number + 1] = len(discarded)
         cfg["_removed_notice_text"][page.number + 1] = [rows[i]["text"].strip() for i in sorted(discarded)]
+    if page.number+1 in cfg.get("_vertical_pages", ()):
+        marginal = vertical.margins(rows, page.rect, cfg["_vertical_titles"])
+        stamp = any("小红书号" in r["text"] and r["y"] > .9*height for r in rows)
+        return [r for i,r in enumerate(rows) if kept_line(r["text"], cfg) or (
+            i not in discarded and id(r) not in marginal and r["bottom"] >= top and r["y"] <= bottom
+            and not any(re.search(pattern, r["text"]) for pattern in drop_patterns)
+            and not (stamp and cfg.get("remove_watermark", True) and r["y"] > height*.90
+                     and r["x"] > width*.64 and re.fullmatch(r"小红?书?(号[:：]?)?[0-9]*号?|[0-9]{1,6}", r["text"])))]
     for index, line in enumerate(rows):
         if index in discarded:
             continue
@@ -1878,6 +1889,9 @@ def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
                 h["title"] = first
                 warnings.append(f"Shortened a bookmark containing body text on page {h['page']}.")
         found = heading_match(rows, h.get("match", h["title"]))
+        if not found and h["page"] in cfg.get("_vertical_pages", ()):
+            # Prefer a corroborated destination over an exact copy in the printed contents.
+            found = vertical.match_heading(rows, h["title"], heading_key)
         if not found and re.match(r"^附[录錄]", title):
             rows = list(pdf_lines(doc[h["page"]-1]))
             found = heading_match(rows, title)
@@ -1895,6 +1909,8 @@ def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
         for n in sorted(pages):
             rows = page_lines(doc[n-1], cfg)
             if not rows or FRONT.match(rows[0]["text"]):
+                continue
+            if n in cfg.get("_vertical_pages", ()) and sum("…" in row["text"] for row in rows) >= 2:
                 continue
             body = median(row["size"] for row in rows)
             candidates = set()
@@ -2138,7 +2154,16 @@ def find_headings(doc, cfg, pages, warnings):
         headings = [dict(c) for c in cfg["chapters"]]
     else:
         bookmarks = doc.get_toc()
-        if not english and (printed := numbered_outline(doc, cfg, pages, bookmarks, warnings)):
+        vertical_pages = cfg.get("_vertical_pages", set())
+        if vertical_pages:
+            # Only strip a printed page suffix when several bookmarks agree on the offset.
+            offsets = Counter(n-int(m[1]) for _, label, n in bookmarks
+                              if n in vertical_pages and (m := re.search(r"\s+(\d{1,4})$",label)))
+            bookmarks = [(level, label[:m.start()].strip() if n in vertical_pages
+                          and (m := re.search(r"\s+(\d{1,4})$",label))
+                          and offsets[n-int(m[1])] >= 3 else label, n)
+                         for level,label,n in bookmarks]
+        if not english and not (vertical_pages and any(n in vertical_pages for _, _, n in bookmarks)) and (printed := numbered_outline(doc, cfg, pages, bookmarks, warnings)):
             return printed, set(), []
         if numbered_pages := cfg.pop("_omit_page_numbers", set()):
             bookmarks = [(l, s, p) for l, s, p in bookmarks
@@ -2183,6 +2208,8 @@ def find_headings(doc, cfg, pages, warnings):
             next_bookmark = next(
                 (p for p in bookmark_pages if p > origin), len(doc) + 1
             )
+            if origin in vertical_pages:
+                continue
             page, match, dividers = repair_bookmark(doc, cfg, h, pages, next_bookmark)
             if page != origin:
                 h.update(page=page, match=match)
@@ -2482,9 +2509,14 @@ def write_pdf_epub(src, output, cfg):
 
 def _write_pdf_epub(src, working, output, cfg):
     cfg = dict(cfg)
+    direction = vertical.direction(cfg)
     automatic_language = "ocr_language" not in cfg
     if automatic_language:
         cfg["ocr_language"] = detect_book_language(working, cfg.get("ocr_engine", "auto"), cfg.get("clean_ocr_background", True), config=cfg)
+    if direction == "vertical" and not cfg["ocr_language"].lower().startswith("zh") and cfg.get("ocr") != "off":
+        if not automatic_language:
+            raise ValueError("Choose Auto or a Chinese language for Vertical Chinese.")
+        cfg["ocr_language"] = "zh-TW"
     ocr_language = cfg["ocr_language"]
     english = ocr_language.lower().split("-")[0] != "zh"
     traditional = ocr_language.lower() == "zh-tw"
@@ -2648,7 +2680,7 @@ def _write_pdf_epub(src, working, output, cfg):
         scan_pages = []
         if cfg.get("ocr", "auto") != "off":
             scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and p not in plates and (
-                ocr_candidate(doc[p - 1]) or cfg.get("ocr") == "force" and any(
+                ocr_candidate(doc[p - 1]) or (direction == "vertical" or cfg.get("ocr") == "force") and any(
                     scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info()))]
         ocr_stats = {"auto_fallback": requested_engine == "auto"}
         ocr_options = dict(clean_background=cfg.get("clean_ocr_background", True),
@@ -2694,6 +2726,15 @@ def _write_pdf_epub(src, working, output, cfg):
         corrections = []
         if reconciled := scan_proof.resolve_lines(ocr_lines, corrections):
             ocr_stats["consensus_lines_by_page"] = reconciled
+        ocr_stats["text_direction"] = direction
+        vertical_pages = set()
+        if not english and direction != "horizontal":
+            vertical_pages = vertical.identify(doc, ocr_lines, ocr_stats, corrections, checked,
+                                               forced=direction == "vertical")
+        cfg["_vertical_pages"] = vertical_pages
+        cfg["_vertical_titles"] = Counter(text for n in vertical_pages for text in {r["text"] for r in ocr_lines[n]})
+        if vertical_pages:
+            warnings.append(f"Reflowed vertical Chinese on {len(vertical_pages)} pages. Check punctuation, names and poetry against the scan.")
         if prose_edits := scan_proof.repeated_prose_fixes(ocr_lines, corrections):
             ocr_stats["repeated_prose_fixes"] = prose_edits
         changes = {}
@@ -2764,7 +2805,7 @@ def _write_pdf_epub(src, working, output, cfg):
                         row["text"] = before[:m.start()] + "(" + m[0] + ")" + before[m.end():]
                         scan_proof.record_change(corrections, number, "Note marker", before, row["text"])
                         scan_markers[number] += 1
-        ocr_folios = ocr_folio_boxes(doc, sorted(pages), ocr_lines)
+        ocr_folios = ocr_folio_boxes(doc, sorted(pages - vertical_pages), ocr_lines)
         scan_page_set = set(scan_pages)
         cleaned_images = set()
         cfg["_ocr_lines"] = {p: ocr_lines.get(p, []) for p in scan_pages}
@@ -2840,6 +2881,10 @@ def _write_pdf_epub(src, working, output, cfg):
             if sum(b - a for text in printed for a, b, t, _ in getattr(text, "marks", ()) if t == tag) > letters / 2:
                 plain_tags.add(tag)
         headings_by_page = defaultdict(list)
+        contents_pages = vertical.contents_pages(
+            headings, vertical_pages, {n: page_lines(doc[n-1], cfg) for n in vertical_pages}, heading_key
+        ) if vertical_pages and not cfg.get("chapters") and cfg.get("remove_watermark", True) and not cfg.get("keep_marks") else set()
+        vertical_toc_sections = []
         for h in headings:
             headings_by_page[h["page"]].append(h)
         if mode == "auto":
@@ -2955,7 +3000,7 @@ def _write_pdf_epub(src, working, output, cfg):
                     continue
                 lines = with_notes(page, images)
                 prepared_lines[p] = lines
-                if not usable_scan_text(page, lines) and sum(
+                if p not in vertical_pages and not usable_scan_text(page, lines) and sum(
                     prose_line(line, page.rect.width) for line in lines
                 ) < 2:
                     continue
@@ -3045,8 +3090,9 @@ def _write_pdf_epub(src, working, output, cfg):
             source_page_records[str(p)] = dict(
                 text='\n'.join(row['text'] for row in source_lines), lines=source_lines
             )
-            gutter = column_gutter(lines, page.rect, mode)
-            if p in index_pages and sum(bool(re.search(r"\d", l["text"])) for l in lines) >= 5:
+            upright = p in vertical_pages
+            gutter = None if upright else column_gutter(lines, page.rect, mode)
+            if not upright and p in index_pages and sum(bool(re.search(r"\d", l["text"])) for l in lines) >= 5:
                 gutter = index_gutter(lines, page.rect.width) or gutter
                 lines = index_entries(lines, gutter)
             if gutter is not None:
@@ -3210,6 +3256,10 @@ def _write_pdf_epub(src, working, output, cfg):
                 consumed.update(id(line) for line in lines[start:stop])
             for h in headings_by_page[p]:
                 found = heading_match(lines, h.get("match", h["title"]))
+                if not found and upright:
+                    found = vertical.match_heading(lines, h["title"], heading_key)
+                    if found:
+                        ocr_stats.setdefault("vertical_heading_repairs", []).append(p)
                 if found:
                     i, end = found
                     consumed.update(id(line) for line in lines[i:end])
@@ -3279,7 +3329,7 @@ def _write_pdf_epub(src, working, output, cfg):
                     add_artwork(rect, asset, image)
                     if background and p in ocr_lines:
                         ocr_artwork_pages.add(p)
-            note_ids = footnote_rows(page, lines, consumed, {**cfg, "remove_footnotes": True}) if p not in index_pages else set()
+            note_ids = footnote_rows(page, lines, consumed, {**cfg, "remove_footnotes": True}) if not upright and p not in index_pages else set()
             notes_removed = note_ids if cfg.get("remove_footnotes") else set()
             if note_ids and not notes_removed:
                 # Emit notes after the paragraph, even when it crosses a page.
@@ -3366,9 +3416,23 @@ def _write_pdf_epub(src, working, output, cfg):
             }
             ordered = join_note_rows(reading_order(events, gutter), note_ids, gutter,
                                      english, vocabulary, kept_hyphens)
+            if upright:
+                if p in contents_pages:
+                    # Proven printed contents pages have dotted leaders and
+                    # detached folios. Replace those rows with actual links.
+                    events = [e for e in events if e[1] != "line"]
+                    ocr_stats.setdefault("vertical_contents_pages", []).append(p)
+                def vertical_key(event):
+                    if event[1] in ("heading", "line"):
+                        return event[0]
+                    # Place an illustration by its column, retaining physical coordinates.
+                    return sum(r["x"] > event[4] for r in lines) - .5
+                ordered = sorted(events, key=vertical_key)
             for _, kind, value, x0, x1 in ordered:
                 if kind == "heading":
                     heading(value)
+                    if p in contents_pages:
+                        vertical_toc_sections.append((current["body"], len(current["body"]), len(nav)))
                     continue
                 # Create front matter only when a real content event arrives.
                 if current is None:
@@ -3399,6 +3463,17 @@ def _write_pdf_epub(src, working, output, cfg):
                     if p <= 12 and text in imprints and not getattr(text, "marks", None):
                         text = imprints[text]
                     character_count += len(text)
+                    if upright:
+                        if (value["vertical_start"] or (previous and
+                                (not previous.get("vertical") or previous["short"] or previous["page"] < p-1))):
+                            flush()
+                        pending = join_text(pending, text, False, vocabulary, kept_hyphens)
+                        pending_pages.add(p)
+                        previous = dict(vertical=True, short=value["vertical_short"], page=p)
+                        continue
+                    if previous and previous.get("vertical"):
+                        flush()
+                        previous = None
                     markers = value.get("wingdings_markers_replaced", 0)
                     wingdings_markers += markers
                     if value.get("note") or id(value) in note_ids:
@@ -3573,6 +3648,11 @@ def _write_pdf_epub(src, working, output, cfg):
         return "<ol>" + "".join(
             f'<li><a href="{n["href"]}">{esc(n["title"])}</a>' + nav_list(n["children"]) + "</li>"
             for n in nodes) + "</ol>"
+    for body, at, first in reversed(vertical_toc_sections):
+        links = "".join(f'<li><a href="{entry["href"]}">{esc(entry["title"])}</a></li>'
+                        for entry in nav[first:])
+        if links:
+            body.insert(at, "<ol>"+links+"</ol>")
     nav_body = f'<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc" id="toc"><h1>{contents}</h1>' + nav_list(roots) + "</nav>"
     manifest = '<item id="source-map" href="source-map.json" media-type="application/json"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="css" href="style.css" media-type="text/css"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
     manifest += (

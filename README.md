@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.6
+# Sōta Folio 1.3.7
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,7 +12,9 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
-- **Cleaner English scans in 1.3.6.** The converter checks embedded OCR and newly recognized text for stray pen marks, misread parentheses and missing spaces. It compares suspect page numbers with nearby pages and lets reviewers exclude individual scan fragments from the same PDF.
+- **Vertical Chinese OCR in 1.3.7.** Open a scanned PDF and leave **Text direction in PDF** on **Auto**. Sōta Folio reads vertical columns from right to left and produces horizontal text that wraps at your chosen font size. For poetry or sparse pages, select **Vertical Chinese**. Select **Horizontal** to disable reordering.
+- **Optional Simplified Chinese.** Under **More options**, turn on **Convert Traditional Chinese to Simplified** for the selected book. By default the app keeps the recognized script. The setting leaves images and link targets unchanged.
+- **Cleaner English scans.** The converter checks embedded OCR and newly recognized text for stray pen marks, misread parentheses and missing spaces. It compares suspect page numbers with nearby pages and lets reviewers exclude individual scan fragments from the same PDF.
 - **A redesigned workspace** groups conversion, cleanup, compression and reading into four tabs. Set options per book, stop after the current book or cancel a batch.
 - **Better scanned books** use repeated text to check uncertain Chinese OCR, recover missing contents links from printed headings and avoid duplicated headings. Black-and-white drawings can keep their original pixels in compact PNGs.
 - **More readable tables and figures** separate neighboring illustrations and keep captions and labels with the image. If the crop would split a chart, the converter can keep the page intact.
@@ -88,6 +90,12 @@ The cleaner compares text, page geometry, bookmarks, link destinations and rende
 ## Automatic OCR
 
 [View the expanded PDF options](docs/images/sota-folio-options.png)
+
+**Vertical Chinese scans.** Select a PDF and set **Text direction in PDF**. **Auto** checks each recognized Chinese page for multiple tall columns. **Vertical Chinese** forces top-to-bottom reading within each column, proceeding from right to left, even on sparse pages. **Horizontal** disables this reordering. For a scan with the wrong language detected, also select **Traditional Chinese** or **Simplified Chinese** under Language. Keep OCR enabled. The choice applies to that book only.
+
+The ebook uses horizontal, resizable text. Sōta Folio checks uncertain short columns against a second reading and estimates missing punctuation from the printed spacing. The conversion report lists detected pages and punctuation counts under `ocr_details`. Check names, punctuation, poems and mixed layouts against the original. Embedded images remain as printed. For scripted conversions, `text_direction` accepts `auto`, `vertical` or `horizontal`.
+
+**Chinese script** stays as printed by default. For one book, open **More options → Convert Traditional Chinese to Simplified**. Choose the input language separately for OCR. The offline Windows conversion changes recognized text, headings and navigation labels. Scans and other images retain their original lettering. Check names and historical variants after conversion.
 
 **Automatic OCR** keeps usable PDF text. It samples each PDF separately, using the selected pages for language detection. Only pages at or after the OCR start page within that selection can be sent to a recognizer. In mostly text-based PDFs, Windows OCR handles pages that need recognition. For scanned PDFs, Sōta Folio starts with PaddleOCR v6 Small. Medium rereads uncertain regions. For difficult Chinese lines, the converter can also compare alternate images of the line. It checks whether the readings agree and whether the same wording recurs elsewhere in the book. Check names, numbers and units against the scan before relying on them. If PaddleOCR is unavailable or finds too little text on a page, the app tries Windows OCR for that page.
 

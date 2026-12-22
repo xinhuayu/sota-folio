@@ -133,6 +133,50 @@ def alternate_lines(reader, crops, indices):
     return {i: (a[j], b[j], b[j+len(indices)]) for j, i in enumerate(indices)}
 
 
+def horizontal_glyphs(region):
+    """Reassemble separated upright glyphs for an independent horizontal read."""
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    # Skip decorative side rules and adjacent emphasis marks when finding gaps.
+    margin = max(1, region.shape[1]//5)
+    occupied = np.flatnonzero((ink[:, margin:-margin] > 0).sum(axis=1) >= 2)
+    width = region.shape[1]
+    groups = np.split(occupied, np.flatnonzero(np.diff(occupied) > max(2, width * .08)) + 1)
+    tiles = []
+    for group in groups:
+        if len(group) < 2:
+            continue
+        piece = region[group[0]:group[-1]+1]
+        if np.count_nonzero(ink[group[0]:group[-1]+1].any(axis=0)) < width*.32:
+            continue
+        if len(piece) > width * 1.22:
+            return None
+        tile = np.full((max(width, len(piece)), width, 3), 255, dtype=np.uint8)
+        start = (len(tile)-len(piece))//2
+        tile[start:start+len(piece)] = piece
+        tiles.append(cv2.resize(tile, (48, 48)))
+    return np.concatenate(tiles, axis=1) if len(tiles) >= 3 else None
+
+
+def upright_readings(reader, vertical, retry, crops, readings):
+    upright = {}
+    for i in retry:
+        text, mean, _ = readings[i]
+        if i in vertical and len(text) <= 16 and mean < .94 and all("一" <= c <= "鿿" for c in text):
+            strip = horizontal_glyphs(np.rot90(crops[i], -1))
+            if strip is not None:
+                upright[i] = strip
+    votes = {}
+    if upright:
+        first = recognize(reader.small, list(upright.values()), reader.keys)
+        second = recognize(reader.medium, list(upright.values()), reader.keys)
+        for i, a, b in zip(upright, first, second):
+            options = ["".join(c for c in reading[0] if "一" <= c <= "鿿") for reading in (a, b)]
+            if all(len(t) == len(readings[i][0]) for t in options) and min(a[1], b[1]) >= .84:
+                votes[i] = options
+    return votes
+
+
 class Reader:
     def __init__(self):
         self.keys = [""] + verified("small.txt").read_text("utf8").split("\n") + [" "]
@@ -148,9 +192,16 @@ class Reader:
                 regions.append(box)
                 crops.append(region)
         readings = recognize(self.small, crops, self.keys)
-        retry = [i for i, r in enumerate(readings) if uncertain(r)]
+        # Short bylines and dense upright columns need another reading even
+        # when a single bad glyph is masked by a high line mean.
+        vertical = {i for i, box in enumerate(regions)
+                    if float(np.ptp(box[:, 1])) > 3 * float(np.ptp(box[:, 0]))
+                    and sum("一" <= ch <= "鿿" for ch in readings[i][0]) >= 3}
+        retry = [i for i, r in enumerate(readings)
+                 if uncertain(r) or (i in vertical and r[2] < .86)]
         stats = dict(uncertain=len(retry), retried=0, changed=0)
         alternatives = {}
+        upright_votes = {}
         if retry and self.medium is not False:
             try:
                 if self.medium is None:
@@ -158,12 +209,22 @@ class Reader:
                 second = recognize(self.medium, [crops[i] for i in retry], self.keys)
                 stats["retried"] = len(second)
                 pairs = dict(zip(retry, second))
-                difficult = [i for i in retry if prose_retry(readings[i], pairs[i])]
+                difficult = [i for i in retry if prose_retry(readings[i], pairs[i])
+                             or (i in vertical and readings[i][0] != pairs[i][0]
+                                 and len(readings[i][0]) == len(pairs[i][0])
+                                 and pairs[i][1] >= .80)]
                 try:
                     extras = alternate_lines(self, crops, difficult)
                 except Exception as exc:
                     print("Extra scan pass unavailable:", type(exc).__name__, file=sys.stderr)
                     extras = {}
+                # A vertical column read sideways can make both models miss the
+                # same character. Retry short, weak labels upright. Require both
+                # models to agree on every Han glyph and preserve the length.
+                try:
+                    upright_votes = upright_readings(self, vertical, retry, crops, readings)
+                except Exception as exc:
+                    print("Upright retry unavailable:", type(exc).__name__, file=sys.stderr)
                 for i, replacement in pairs.items():
                     original = readings[i]
                     if prefer_retry(readings[i], replacement):
@@ -182,6 +243,8 @@ class Reader:
             x, y = box.min(axis=0).tolist()
             right, bottom = box.max(axis=0).tolist()
             rows.append(dict(text=text, x=x, y=y, right=right, bottom=bottom))
+            if i in upright_votes:
+                rows[-1]["upright"] = upright_votes[i]
             if len(alternatives.get(i, ())) >= 3:
                 rows[-1]["alternatives"] = alternatives[i]
         rows.sort(key=lambda row: (row["y"], row["x"]))

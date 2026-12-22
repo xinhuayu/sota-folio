@@ -93,7 +93,7 @@ def _convert_book(src,dest,cfg,force,report):
   kept=set()
   if src.suffix.lower()=='.pdf':
    kept={''.join(s[1].split()).casefold() for s in cfg.get('keep_marks',()) if len(s)>1 and s[0]=='text'}
-  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,source_sections=expected,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,source_sections=expected,simplify_chinese=cfg.get('simplify_chinese') is True,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
   report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))

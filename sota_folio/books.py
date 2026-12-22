@@ -19,6 +19,7 @@ FORMATS = {
     "Markdown": ".md",
 }
 KINDLE_COPY = {".kfx", ".azw3", ".epub"}
+TEXT_DIRECTIONS = {"Auto": "auto", "Vertical Chinese": "vertical", "Horizontal": "horizontal"}
 ENGINES = {
     "Choose for me": "auto",
     "Windows OCR only": "windows",
@@ -41,6 +42,8 @@ class Settings:
     last_page: str = ""
     ocr_start: str = ""
     language: str = "Auto"
+    simplify_chinese: bool = False
+    text_direction: str = "auto"
     filename: str = ""
     exact_watermark: str = ""
     # These are preferences that can be used for every book.
@@ -57,7 +60,7 @@ class Settings:
     engine: str = "auto"
 
 
-OWN_FIELDS = frozenset(("first_page", "last_page", "ocr_start", "language", "filename", "exact_watermark"))
+OWN_FIELDS = frozenset(("first_page", "last_page", "ocr_start", "language", "text_direction", "simplify_chinese", "filename", "exact_watermark"))
 SHARED_FIELDS = tuple(f.name for f in fields(Settings) if f.name not in OWN_FIELDS)
 
 
@@ -206,6 +209,8 @@ class Book:
             parts.append("removing watermark" if any(map(self.removes, self.marks)) else "possible watermark")
         if self.settings.language != "Auto":
             parts.append(self.settings.language)
+        if self.is_pdf and self.settings.text_direction != "auto":
+            parts.append("Vertical Chinese" if self.settings.text_direction == "vertical" else "Horizontal")
         first, last = self.settings.first_page.strip(), self.settings.last_page.strip()
         if first or last:
             parts.append(f"only pages {first or 1}–{last or self.pages or 'end'}")
@@ -244,6 +249,7 @@ def conversion_config(book, suffix, *, text_compression="palmdoc"):
         "azw3_text_compression": text_compression,
         "remove_watermark": s.remove_ads,
         "exact_watermark": s.exact_watermark.strip(),
+        "simplify_chinese": s.simplify_chinese,
         "reader_formatting": s.reader_formatting,
         "join_broken_paragraphs": s.join_paragraphs,
         "jpeg_compatibility": pictures == "jpeg",
@@ -256,7 +262,7 @@ def conversion_config(book, suffix, *, text_compression="palmdoc"):
         config["equation_review"] = book.equations
     if book.is_pdf:
         config.update(page_choices(book), remove_footnotes=s.remove_footnotes)
-        config.update(ocr_engine=s.engine, clean_ocr_background=s.clean_paper,
+        config.update(ocr_engine=s.engine, text_direction=s.text_direction, clean_ocr_background=s.clean_paper,
                       skip_blank_pages=s.skip_blank, keep_full_page_scans=s.keep_scans)
         if s.force_ocr:
             config["ocr"] = "force"

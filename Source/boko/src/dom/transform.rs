@@ -169,6 +169,91 @@ fn presentational_hints(
     (!parsed.is_empty()).then_some(parsed)
 }
 
+// Resolve forward references before transforming the body. Only move plain,
+// explicitly hidden descriptions. A linked note or a visible caption must
+// remain in the reading order.
+#[derive(Default)]
+struct ImageDescriptions {
+    by_id: std::collections::HashMap<String, String>,
+    blocks: std::collections::HashSet<ArenaNodeId>,
+}
+
+impl ImageDescriptions {
+    fn collect(dom: &ArenaDom, body: ArenaNodeId) -> Self {
+        let mut refs = std::collections::HashSet::new();
+        let mut ids = std::collections::HashMap::new();
+        let mut stack = vec![body];
+        while let Some(id) = stack.pop() {
+            if let Some(key) = dom.element_id(id) {
+                // Never resolve ambiguous IDs.
+                ids.entry(key).and_modify(|v| *v = None).or_insert(Some(id));
+            }
+            if dom.element_name(id).is_some_and(|tag| &**tag == "img")
+                && let Some(list) = dom.get_attr(id, "aria-describedby")
+            {
+                refs.extend(list.split_ascii_whitespace());
+            }
+            stack.extend(dom.children(id));
+        }
+        let mut result = Self::default();
+        for key in refs {
+            if let Some(&Some(id)) = ids.get(key)
+                && let Some(text) = Self::plain_description(dom, id)
+            {
+                result.blocks.insert(id);
+                result.by_id.insert(key.to_owned(), text);
+            }
+        }
+        result
+    }
+
+    fn plain_description(dom: &ArenaDom, id: ArenaNodeId) -> Option<String> {
+        dom.get_attr(id, "hidden")?;
+        if !matches!(
+            &**dom.element_name(id)?,
+            "aside" | "div" | "p" | "span" | "figcaption"
+        ) || dom
+            .get_attr(id, "role")
+            .is_some_and(|role| role.starts_with("doc-"))
+            || dom.get_attr(id, "epub:type").is_some()
+        {
+            return None;
+        }
+        let mut text = String::new();
+        let mut stack = vec![(id, false)];
+        while let Some((node, closing)) = stack.pop() {
+            if closing {
+                text.push(' ');
+                continue;
+            }
+            if let Some(value) = dom.text_content(node) {
+                text.push_str(value);
+                continue;
+            }
+            if node != id
+                && let Some(tag) = dom.element_name(node)
+            {
+                if dom.element_id(node).is_some() {
+                    return None;
+                }
+                match &**tag {
+                    "p" | "br" => {
+                        text.push(' ');
+                        stack.push((node, true));
+                    }
+                    "span" | "em" | "strong" | "i" | "b" | "small" | "sup" | "sub" => {}
+                    _ => return None,
+                }
+            }
+            let start = stack.len();
+            stack.extend(dom.children(node).map(|child| (child, false)));
+            stack[start..].reverse();
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!text.is_empty()).then_some(text)
+    }
+}
+
 /// Context for the transform operation.
 struct TransformContext<'a> {
     dom: &'a ArenaDom,
@@ -186,6 +271,7 @@ struct TransformContext<'a> {
     /// ancestor requirements (then `None` is passed and matching skips the
     /// bloom checks entirely).
     use_bloom: bool,
+    descriptions: ImageDescriptions,
     chapter: Chapter,
 }
 
@@ -199,6 +285,7 @@ impl<'a> TransformContext<'a> {
             cascade_scratch: CascadeScratch::default(),
             bloom: BloomFilter::new(),
             use_bloom,
+            descriptions: ImageDescriptions::default(),
             chapter: Chapter::new(),
         }
     }
@@ -207,6 +294,8 @@ impl<'a> TransformContext<'a> {
     fn transform(mut self) -> Chapter {
         // Find the body element, or use document root
         let body = self.dom.find_by_tag("body").unwrap_or(self.dom.document());
+
+        self.descriptions = ImageDescriptions::collect(self.dom, body);
 
         // Get language from html element (if present) to propagate to all content
         let html_lang = self.dom.find_by_tag("html").and_then(|html_id| {
@@ -593,6 +682,29 @@ impl<'a> TransformContext<'a> {
                     }
                 }
 
+                if role == Role::Image
+                    && let Some(refs) = self.dom.get_attr(dom_id, "aria-describedby")
+                {
+                    let mut alt = self.chapter.semantics.alt(ir_id).unwrap_or("").to_owned();
+                    for key in refs.split_ascii_whitespace() {
+                        if let Some(description) = self.descriptions.by_id.get(key)
+                            && !alt.contains(description.as_str())
+                        {
+                            if !alt.is_empty() {
+                                alt.push(' ');
+                            }
+                            alt.push_str(description);
+                        }
+                    }
+                    if !alt.is_empty() {
+                        self.chapter.semantics.set_alt(ir_id, &alt);
+                    }
+                }
+                // Retain the anchor, but never emit the description as prose.
+                if self.descriptions.blocks.contains(&dom_id) {
+                    return;
+                }
+
                 // Mark th elements as header cells
                 if (&*name.local) == "th" {
                     self.chapter.semantics.set_header_cell(ir_id, true);
@@ -639,6 +751,31 @@ mod tests {
             .from_utf8()
             .one(html.as_bytes());
         result.into_dom()
+    }
+
+    #[test]
+    fn hidden_image_description() {
+        let dom = parse_html(
+            r#"<body><img src="art.jpg" alt="Art" aria-describedby="d visible"/>
+            <img src="copy.jpg" aria-describedby="d"/>
+            <aside id="d" hidden><p>A <em>blue</em> boat.</p><p>Two birds.</p></aside>
+            <p id="visible">Caption</p>Tail</body>"#,
+        );
+        let chapter = transform(&dom, &[]);
+        let alts: Vec<_> = chapter
+            .iter_dfs()
+            .filter_map(|id| chapter.semantics.alt(id))
+            .collect();
+        assert_eq!(
+            alts,
+            ["Art A blue boat. Two birds.", "A blue boat. Two birds."]
+        );
+        let prose: String = chapter
+            .iter_dfs()
+            .map(|id| chapter.text(chapter.node(id).unwrap().text))
+            .collect();
+        assert!(!prose.contains("birds"));
+        assert!(prose.contains("Caption") && prose.contains("Tail"));
     }
 
     #[test]

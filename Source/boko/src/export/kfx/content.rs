@@ -179,7 +179,7 @@ pub(super) fn build_cover_storyline(chapter: &Chapter, ctx: &mut ExportContext) 
                 }
 
                 // Build the image struct directly (no container wrapper)
-                let image_struct = IonValue::Struct(vec![
+                let mut fields = vec![
                     (KfxSymbol::Id as u64, IonValue::Int(container_id as i64)),
                     (KfxSymbol::Style as u64, IonValue::Symbol(style_symbol)),
                     (
@@ -190,9 +190,11 @@ pub(super) fn build_cover_storyline(chapter: &Chapter, ctx: &mut ExportContext) 
                         KfxSymbol::ResourceName as u64,
                         IonValue::Symbol(resource_name_symbol),
                     ),
-                ]);
-
-                return IonValue::List(vec![image_struct]);
+                ];
+                if let Some(alt) = chapter.semantics.alt(node_id).filter(|s| !s.is_empty()) {
+                    fields.push((KfxSymbol::AltText as u64, IonValue::String(alt.to_owned())));
+                }
+                return IonValue::List(vec![IonValue::Struct(fields)]);
             }
         }
     }
@@ -473,6 +475,37 @@ mod section_type_tests {
     use super::*;
     use crate::kfx::cover::{needs_standalone_cover, normalize_cover_path};
     use crate::kfx::fragment::FragmentData;
+
+    #[test]
+    fn hidden_image_description_on_scale_fit_cover() {
+        use crate::model::{Node, Role};
+        let mut chapter = Chapter::new();
+        let image = chapter.alloc_node(Node::new(Role::Image));
+        chapter.append_child(chapter.root(), image);
+        chapter.semantics.set_src(image, "art.jpg");
+        for description in ["", "Cover: mountains / sea & sky"] {
+            chapter.semantics.set_alt(image, description);
+            let IonValue::List(items) = build_cover_storyline(&chapter, &mut ExportContext::new())
+            else {
+                panic!("missing cover")
+            };
+            let [IonValue::Struct(fields)] = items.as_slice() else {
+                panic!("expected one image and no prose")
+            };
+            let alts: Vec<_> = fields
+                .iter()
+                .filter_map(|(key, value)| match value {
+                    IonValue::String(s) if *key == KfxSymbol::AltText as u64 => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if description.is_empty() {
+                assert!(alts.is_empty());
+            } else {
+                assert_eq!(alts, [description]);
+            }
+        }
+    }
 
     /// When a standalone cover (c0) exists, the titlepage chapter (c1) should have
     /// type: text, NOT type: container. The container type is reserved for c0.

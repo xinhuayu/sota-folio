@@ -151,9 +151,84 @@ def check_position_diagnostics(root):
     assert any("bad offset" in msg for msg in report["warnings"])
 
 
+def check_hidden_descriptions(root):
+    from sota_folio.convert.kfx.navigation import prepare_image_descriptions
+
+    tree = ET.fromstring("""<html><body>
+        <img alt="Cover" aria-describedby="desc caption"/>
+        <img aria-describedby="desc"/>
+        <aside hidden="hidden" id="desc"><p>Two <em>birds</em></p><p>On water</p></aside>Tail
+        <p id="caption">Visible caption</p>
+        <img aria-describedby="note nav missing"/>
+        <aside id="note" hidden="hidden"><a href="#caption">Return</a></aside>
+        <nav hidden="hidden" id="nav">Contents</nav>
+    </body></html>""")
+    assert prepare_image_descriptions(tree)
+    first, second, third = tree.findall(".//img")
+    assert first.get("alt") == "Cover Two birds On water"
+    assert first.get("aria-describedby") == "caption"
+    assert second.get("alt") == "Two birds On water" and "aria-describedby" not in second.attrib
+    assert third.get("aria-describedby") == "note nav missing"
+    assert tree.find(".//aside").tail.strip() == "Tail"
+    assert tree.find(".//p").text == "Visible caption"
+    assert tree.find(".//a").text == "Return" and tree.find(".//nav").text == "Contents"
+    assert not prepare_image_descriptions(tree)
+
+    work = root / "described"
+    work.mkdir()
+    original, source, kfx, returned = (work / name for name in
+                                      ("base.epub", "book.epub", "book.kfx", "returned.epub"))
+    make_epub(original, linked_only=True)
+    with ZipFile(original) as base, ZipFile(source, "x") as out:
+        for entry in base.infolist():
+            data = base.read(entry)
+            if entry.filename == "OEBPS/body.xhtml":
+                data = data.replace(b'<img ', b'<img aria-describedby="detail" ')
+                data = data.replace(b'</body>', b'<aside hidden="hidden" id="detail"><p>Hidden artwork description</p></aside></body>')
+            out.writestr(entry, data)
+    before = sha256(source.read_bytes()).digest()
+    report = write_kfx(source, kfx, work)
+    assert report["status"] == "passed" and not report["navigation"]["issues"], report
+    assert sha256(source.read_bytes()).digest() == before
+    _run("convert", "--quiet", kfx, returned)
+    with ZipFile(returned) as archive:
+        bodies = [body for _, body in reading_order(archive)]
+        assert all("Hidden artwork description" not in "".join(body.itertext()) for body in bodies)
+        assert any("Hidden artwork description" in img.get("alt", "")
+                   for body in bodies for img in body.iter() if img.tag.endswith("img"))
+
+
+def check_boko_cover_description(root):
+    # Exercise the native importer and scale-fit cover writer without Python cleanup.
+    base, source, kfx, returned = (root / name for name in
+                                  ("base.epub", "cover.epub", "cover.kfx", "cover-return.epub"))
+    make_epub(base)
+    with ZipFile(base) as original, ZipFile(source, "x") as out:
+        for entry in original.infolist():
+            data = original.read(entry)
+            if entry.filename == "OEBPS/content.opf":
+                data = data.replace(b'id="chart"', b'id="chart" properties="cover-image"')
+                data = data.replace(b"<manifest>", b'<manifest><item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>')
+                data = data.replace(b"<spine>", b'<spine><itemref idref="front"/>')
+            out.writestr(entry, data)
+        out.writestr("OEBPS/front.xhtml", f"""<html xmlns="{HTML}"><head><title>Cover</title></head>
+            <body><div><img src="diagram.png" alt="Cover" aria-describedby="details" role="doc-cover"/></div>
+            <aside hidden="hidden" id="details"><p>A <em>blue</em> boat.</p><p>Sea &amp; sky.</p></aside>
+            </body></html>""")
+    _run("convert", "--quiet", source, kfx)
+    _run("convert", "--quiet", kfx, returned)
+    with ZipFile(returned) as archive:
+        bodies = [body for _, body in reading_order(archive)]
+        assert not "".join(bodies[0].itertext()).strip()
+        assert bodies[0].find(".//{*}img").get("alt") == "Cover A blue boat. Sea & sky."
+        assert all("blue boat" not in "".join(body.itertext()) for body in bodies)
+
+
 def main():
     with TemporaryDirectory(prefix="kfx-linked-images-test-") as folder:
         root = Path(folder)
+        check_boko_cover_description(root)
+        check_hidden_descriptions(root)
         check_repeated_glyphs(root)
         check_position_diagnostics(root)
         for linked_only in (False, True):

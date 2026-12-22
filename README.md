@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.8
+# Sōta Folio 1.3.9
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,6 +12,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
+- **KFX cover descriptions in 1.3.9.** When an EPUB image points to a hidden text description, Sōta Folio keeps the image label and description together as alt text. This prevents a second copy of the cover text from appearing in the book or triggering a text mismatch warning. Reconvert the original EPUB to apply the fix. The source file stays unchanged.
 - **Vertical Chinese scans in 1.3.8.** Sōta Folio recovers more punctuation in unevenly spaced columns, including paired parentheses. It uses recurring margin positions to identify page numbers and checks printed chapter headings against bookmarks to avoid duplicates.
 - **Simplified Chinese output in 1.3.8.** The converter recognizes additional traditional character forms and compares the output with OCR text in the same script. The original OCR stays available for review. Check names, quotations and poetry against the scan, especially where the print is faint.
 - **Text direction.** Open a scanned PDF and leave **Text direction in PDF** on **Auto**. Sōta Folio reads vertical columns from right to left and produces horizontal text that wraps at your chosen font size. For poetry or sparse pages, select **Vertical Chinese**. Select **Horizontal** to disable reordering.

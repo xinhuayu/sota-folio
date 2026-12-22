@@ -105,3 +105,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build\Build-Windows.ps
 The command verifies the portable ZIP against its source manifest, uses the matching Windows runtime and dependency sources, and compiles the native helpers from the current checkout. It writes the portable ZIP, its corresponding source ZIP, and `SHA256SUMS.txt` to `dist/`. The release build uses the bundled Rust crate sources offline. A change to the pinned Python or Cargo dependencies requires an updated release pair.
 
 The GitHub **Windows build** workflow builds the source on pushes and pull requests. Run it with an existing release tag to build a new portable and source pair on GitHub. [Release instructions](RELEASING.md)
+
+## KFX image descriptions
+
+The EPUB importer in `Source/boko/src/dom/transform.rs` resolves local `aria-describedby` references to hidden text blocks. The cover writer in `Source/boko/src/export/kfx/content.rs` stores the result in the image’s KFX alt-text field. Visible captions, linked notes and navigation remain separate. The Python preparation step in `sota_folio/convert/kfx/navigation.py` also handles descriptions hidden with inline styles.
+
+After changing either path, rebuild Boko and run `python -m Build.test_kfx_linked_images` from the project root. The tests convert a synthetic EPUB directly with Boko and through Sōta Folio, then read back the KFX to check the image description and visible text. Run `cargo test --locked --lib hidden_image_description` from `Source/boko` for the Rust checks.

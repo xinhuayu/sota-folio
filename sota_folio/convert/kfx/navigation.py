@@ -73,6 +73,60 @@ def visible_text(node):
         yield child.tail or ""
 
 
+def prepare_image_descriptions(tree):
+    """Carry hidden image descriptions as alt text in the KFX input only."""
+    body = tree.find("{*}body")
+    if body is None:
+        return False
+    ids = defaultdict(list)
+    for node in body.iter():
+        if node.get("id"):
+            ids[node.get("id")].append(node)
+    def description_text(node):
+        if kind(node) in {"br", "p"}:
+            yield " "
+        yield node.text or ""
+        for child in node:
+            yield from description_text(child)
+            yield child.tail or ""
+        if kind(node) == "p":
+            yield " "
+
+    descriptions = {}
+    for image in visible_nodes(body):
+        if kind(image) != "img" or not image.get("aria-describedby"):
+            continue
+        remaining = []
+        alt = image.get("alt", "").strip()
+        for ref in image.get("aria-describedby").split():
+            matches = ids.get(ref, ())
+            node = matches[0] if len(matches) == 1 else None
+            # Restrict this to plain descriptions. Preserve figures, linked
+            # notes, nested anchors and navigation even when hidden.
+            if (node is None or kind(node) not in {"aside", "div", "span", "p", "figcaption"}
+                    or not hidden(node) or node.get(EPUB_TYPE) or node.get("role", "").startswith("doc-")
+                    or any(child is not node and (child.get("id") or kind(child) not in
+                           {"p", "span", "em", "strong", "i", "b", "br", "small", "sup", "sub"})
+                           for child in node.iter()) or not label(node)):
+                remaining.append(ref)
+                continue
+            description = descriptions.setdefault(node, " ".join("".join(description_text(node)).split()))
+            if description not in alt:
+                alt = (alt + " " + description).strip()
+        if len(remaining) != len(image.get("aria-describedby").split()):
+            image.set("alt", alt)
+            if remaining:
+                image.set("aria-describedby", " ".join(remaining))
+            else:
+                del image.attrib["aria-describedby"]
+    # Keep IDs and tails intact. Shared descriptions must reach every image
+    # before clearing their block, otherwise Boko emits them as visible prose.
+    for node in descriptions:
+        node.text = None
+        del node[:]
+    return bool(descriptions)
+
+
 def kindle_math_variants(tree):
     """Express explicit MathML alphabet styles as glyphs understood by KFX."""
     variants = {
@@ -211,7 +265,8 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
         if item.get("media-type") in {"application/xhtml+xml", "text/html"} and path in archive.NameToInfo:
             data = replacements[path] if path in replacements else archive.read(path)
             tree = docs[path] = read_xhtml(data)
-            if kindle_math_variants(tree):
+            descriptions_changed = prepare_image_descriptions(tree)
+            if kindle_math_variants(tree) or descriptions_changed:
                 replacements[path] = ET.tostring(tree, encoding="utf-8", xml_declaration=True)
             for link in tree.findall(".//{*}a[@href]"):
                 target, _ = resource(path, link.get("href"))

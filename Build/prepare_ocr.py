@@ -4,6 +4,7 @@ from hashlib import file_digest
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from urllib.request import urlopen
@@ -88,9 +89,40 @@ def prepare_cleanup(target):
         stage.rename(target)
 
 
+def prepare_turbojpeg(target):
+    """Provision the same JPEG transform library used by portable builds."""
+    dll_hash = "05e192eba3d8dd9be0db5b262718dd166454adad64d1de2f282c13671b2f600f"
+    if target.exists():
+        verify(target / "turbojpeg.dll", dll_hash)
+        return
+    package = "libjpeg-turbo-3.2.1-hfd05255_0"
+    url = f"https://conda.anaconda.org/conda-forge/win-64/{package}.conda"
+    checksum = "195be7b2ff1eeff02b31cf366437a38d84560c2f6c4facd56b2969024f50957f"
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        work = Path(temp)
+        fetch(url, work / "jpeg.zip", checksum)
+        with ZipFile(work / "jpeg.zip") as archive:
+            tar = archive.extract(f"pkg-{package}.tar.zst", work)
+        paths = ["Library/bin/turbojpeg.dll", "Library/share/doc/libjpeg-turbo/LICENSE.md",
+                 "Library/share/doc/libjpeg-turbo/README.ijg"]
+        unpack = subprocess.run(["tar.exe", "-xf", tar, *paths], cwd=work, capture_output=True)
+        if unpack.returncode:
+            # Older Windows tar versions lack zstd support.
+            subprocess.run(["7z.exe", "x", "-y", tar], cwd=work, check=True)
+            subprocess.run(["tar.exe", "-xf", Path(tar).with_suffix(""), *paths], cwd=work, check=True)
+        stage = work / "turbojpeg"
+        stage.mkdir()
+        for path in paths:
+            shutil.copyfile(work / path, stage / Path(path).name)
+        verify(stage / "turbojpeg.dll", dll_hash)
+        (stage / "SOURCE.txt").write_text(f"{url}\nSHA-256 {checksum}\n", encoding="utf8")
+        stage.rename(target)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, default=PACK)
     target = parser.parse_args().target
     prepare(target)
     prepare_cleanup(target.parent / "cleanup")
+    prepare_turbojpeg(target.parent / "turbojpeg")

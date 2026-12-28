@@ -50,6 +50,8 @@ def read_xhtml(data):
     try:
         return ET.fromstring(data)
     except ET.ParseError:
+        from sota_folio.convert.epub.repair import normalize_image_tags
+        data = normalize_image_tags(data)
         # ElementTree knows the XML entities, but some EPUBs also use HTML entities.
         def entity(match):
             decoded = html.unescape(match[0].decode("ascii"))

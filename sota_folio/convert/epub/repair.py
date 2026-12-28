@@ -62,11 +62,23 @@ def _invalid_reference(value):
     return number > 0x10ffff or INVALID_CHAR.search(chr(number)) is not None
 
 
+def normalize_image_tags(data):
+    """Boko may insert alt after the slash of a self-closing image."""
+    return re.sub(rb'(<img\b[^<>]*?)\s*/\s*(alt="[^"<>]*")\s*>', rb'\1 \2 />', data, flags=re.I)
+
+
 def parse_book_xml(data, name, stats=None, *, html=False):
     try:
         return ET.fromstring(data)
     except ET.ParseError as error:
         original_error = error
+    if html:
+        normalized = normalize_image_tags(data)
+        if normalized != data:
+            try:
+                return ET.fromstring(normalized)
+            except ET.ParseError:
+                data = normalized
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     try:
         decoded = data.decode(encoding)
@@ -88,9 +100,14 @@ def parse_book_xml(data, name, stats=None, *, html=False):
                 original_error = error
     if html:
         import html5lib
-        if stats is not None:
+        legacy = name.lower().endswith((".html", ".htm")) and decoded is not None and not re.search(
+            r"<\?xml|xmlns\s*=", decoded[:1024], re.I)
+        parser = html5lib.HTMLParser(tree=html5lib.getTreeBuilder("etree"), namespaceHTMLElements=True)
+        tree = parser.parse(repaired if decoded is not None else data)
+        errors = [code for _, code, _ in parser.errors if not code.startswith("expected-doctype")]
+        if stats is not None and (not legacy or errors):
             stats["html_documents_repaired"] = stats.get("html_documents_repaired", 0) + 1
-        return html5lib.parse(repaired if decoded is not None else data, treebuilder="etree", namespaceHTMLElements=True)
+        return tree
     raise ValueError(f"Invalid XML in {name}: {original_error}") from original_error
 
 
@@ -335,6 +352,9 @@ def restore_cover_links(files, trees, package_path, package, indexes, resolve):
         if (path := target(document, node.get(attribute, ""))[0]) in trees
     }
     cover_pages.update(path for path in trees if named_cover(path))
+    if cover_image:
+        cover_pages.update(path for path, tree in trees.items()
+                           if (tree.findtext("{*}head/{*}title") or "").strip().casefold() in COVER_LABELS)
     missing_art_pages = {}
     usable_pages = set()
     for path in cover_pages:
@@ -700,6 +720,17 @@ def recover_missing_resources(files, trees, package_path, package, navigation, i
             if target not in files:
                 guide.remove(node)
                 replacement = None
+            elif target in trees and target not in missing_pages and uri.fragment and not any(
+                    n.get("id") == unquote(uri.fragment) for n in trees[target].iter()):
+                # Legacy MOBI reading-start offsets may point just inside a chapter.
+                replacement = href.split("#")[0]
+                if node.get("type") == "text" and re.fullmatch(r"filepos\d+", uri.fragment):
+                    nearby = {n.get("id") for n in trees[target].iter()
+                              if re.fullmatch(r"filepos\d+", n.get("id", ""))
+                              and 0 <= int(uri.fragment[7:]) - int(n.get("id")[7:]) <= 4}
+                    if len(nearby) == 1:
+                        replacement += "#" + nearby.pop()
+                node.set("href", replacement)
             elif target in missing_pages and uri.fragment:
                 replacement = href.rsplit("#", 1)[0] + "#" + MISSING_SECTION_ID
                 node.set("href", replacement)
@@ -710,6 +741,122 @@ def recover_missing_resources(files, trees, package_path, package, navigation, i
                             "action": "retargeted" if replacement else "omitted unavailable guide setting"})
     return repairs, set(missing_pages)
 
+
+
+def repair_images(files, trees, manifest, package_path, resolve):
+    """Recover moved images and omit only unusable generic inline placeholders."""
+    by_name = {}
+    for item in manifest:
+        if item.get("media-type", "").startswith("image/"):
+            path = resolve(package_path, item.get("href", ""))
+            if path and files.get(path):
+                key = unicodedata.normalize("NFC", posixpath.basename(path)).casefold()
+                by_name[key] = path if key not in by_name else None
+    fixes = []
+    for path, tree in trees.items():
+        for parent in tree.iter():
+            for node in list(parent):
+                if node.tag != f"{{{XHTML}}}img":
+                    continue
+                value = node.get("src", "")
+                target, uri = local_resource(path, value, resolve)
+                if not target or files.get(target) or uri.query or uri.fragment:
+                    continue
+                key = unicodedata.normalize("NFC", posixpath.basename(target)).casefold()
+                match = by_name.get(key)
+                if match:
+                    href = quote(posixpath.relpath(match, posixpath.dirname(path)), safe="/")
+                    node.set("src", href)
+                    fixes.append(dict(kind="resource_path", document=path, original=value,
+                                      replacement=href, action="restored unique image filename"))
+                elif (parent.tag == f"{{{XHTML}}}p" and "".join(parent.itertext()).strip()
+                      and not any(node.get(k) for k in ("id", "title", "aria-label", "srcset", "role"))
+                      and node.get("alt", "").strip().casefold() in {"图像","圖像","图片","圖片","image","picture"}
+                      and key not in by_name):
+                    index = list(parent).index(node)
+                    if index:
+                        prev = parent[index - 1]
+                        prev.tail = (prev.tail or "") + (node.tail or "")
+                    else:
+                        parent.text = (parent.text or "") + (node.tail or "")
+                    parent.remove(node)
+                    fixes.append(dict(kind="missing_inline_image", document=path, original=value,
+                                      replacement=None, action="removed unavailable inline image with generic label"))
+    return fixes
+
+
+def repair_citations(files, trees, navigation, resolve):
+    """Link bracketed references only when the bibliography identifies one target."""
+    from collections import defaultdict
+    from itertools import islice
+    entries = defaultdict(list)
+    ids = {}
+    folded = {}
+    references = set()
+    heading = re.compile(r"参考文献|參考文獻|参考资料|參考資料|references|bibliography|works cited", re.I)
+    titles = {f"{{{XHTML}}}{t}" for t in ("p", "h1", "h2", "h3", "h4", "strong", "title")}
+    for path, tree in trees.items():
+        ids[path] = {n.get("id") for n in tree.iter() if n.get("id")}
+        folded[path] = {ident.casefold() for ident in ids[path]}
+        body = tree.find("{*}body")
+        if body is None or path in navigation:
+            continue
+        if not any(heading.fullmatch(" ".join("".join(n.itertext()).split()).strip("：:"))
+                   for n in islice(tree.iter(), 60) if n.tag in titles):
+            continue
+        references.add(path)
+        for node in body.iter():
+            if node.tag in (f"{{{XHTML}}}p", f"{{{XHTML}}}li"):
+                match = re.match(r"\s*[\[［](\d{1,5})[\]］]\s*\S", "".join(node.itertext()))
+                if match:
+                    entries[match[1]].append((path, node))
+
+    fixes = []
+    if not entries:
+        return fixes
+    for path, tree in trees.items():
+        if path in references or path in navigation:
+            continue
+        linked = {child for a in tree.iter(f"{{{XHTML}}}a") for child in a.iter() if child is not a}
+        for node in tree.iter():
+            if node in linked or node.tag not in (f"{{{XHTML}}}a", f"{{{XHTML}}}sup"):
+                continue
+            number = re.fullmatch(r"\s*[\[［](\d{1,5})[\]］]\s*", "".join(node.itertext()))
+            if not number or len(entries[number[1]]) != 1:
+                continue
+            href = node.get("href", "")
+            if node.tag.endswith("}sup"):
+                if any(n.tag == f"{{{XHTML}}}a" for n in node.iter()):
+                    continue
+            else:
+                if not href and (node.get("id") or node.get("name")):
+                    continue
+                target, uri = local_resource(path, href, resolve)
+                if not target:
+                    continue
+                if href not in ("", "#") and target in files:
+                    if target not in ids or not uri.fragment or unquote(uri.fragment).casefold() in folded[target]:
+                        continue
+            dest, entry = entries[number[1]][0]
+            ident = entry.get("id")
+            if not ident:
+                ident = "folio-ref-" + number[1]
+                while ident in ids[dest]:
+                    ident += "-"
+                entry.set("id", ident)
+                ids[dest].add(ident)
+                folded[dest].add(ident.casefold())
+            url = quote(posixpath.relpath(dest, posixpath.dirname(path)), safe="/") + "#" + quote(ident, safe="")
+            if node.tag.endswith("}sup"):
+                link = ET.Element(f"{{{XHTML}}}a")
+                link.text, link[:] = node.text, list(node)
+                node.text, node[:] = None, [link]
+            else:
+                link = node
+            link.set("href", url)
+            fixes.append(dict(kind="citation_link", document=path, original=href,
+                              replacement=url, target_document=dest, action="linked numbered bibliography entry"))
+    return fixes
 
 
 def repair_links(files, trees, navigation_paths, index_trees, resolve, missing_pages=()):

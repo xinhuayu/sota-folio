@@ -153,6 +153,9 @@ def conversion_summary(report, *, full_corrections=False):
             summary += f" · Includes {display_size(optimized['extra_lossless_bytes'])} from extra lossless compression"
         if "ink_images" in optimized:
             summary += f" · Adaptive Ink processed {optimized['ink_images']} drawings"
+    citations = report.get("cleanup", {}).get("citations_repaired", 0)
+    if citations:
+        summary += f"\nCitation links restored · {citations}"
     recovered = report.get("validation", {}).get("contents_entries_recovered", 0)
     if recovered:
         summary += f"\nContents entries recovered · {recovered}"

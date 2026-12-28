@@ -15,7 +15,7 @@ def xhtml(title, body, language="zh-CN"):
     )
 
 
-def validate_epub(path):
+def validate_epub(path, *, source_html=False):
     import posixpath
     from urllib.parse import urlsplit, unquote
     def resource(base, value):
@@ -25,6 +25,18 @@ def validate_epub(path):
             try:
                 return ET.fromstring(z.read(name))
             except ET.ParseError as error:
+                if source_html and name.lower().endswith((".html", ".htm", ".xhtml")):
+                    from .repair import normalize_image_tags
+                    data = normalize_image_tags(z.read(name))
+                    try:
+                        return ET.fromstring(data)
+                    except ET.ParseError:
+                        if name.lower().endswith((".html", ".htm")):
+                            from .repair import parse_book_xml
+                            stats = {}
+                            tree = parse_book_xml(data, name, stats, html=True)
+                            if not stats:
+                                return tree
                 raise ValueError(f"Invalid XML in {name}: {error}") from error
         if z.testzip() is not None:
             raise ValueError("EPUB ZIP integrity check failed")

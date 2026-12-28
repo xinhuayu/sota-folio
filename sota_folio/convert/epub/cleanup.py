@@ -9,7 +9,7 @@ import re,copy,html,xml.etree.ElementTree as ET
 import tinycss2
 from sota_folio.convert.epub.repair import (
     decode_library_field, pdf_title, open_package, parse_book_xml, recover_missing_resources, repair_content_tree,
-    repair_links, repair_resource_paths, restore_cover_links, restore_navigation,
+    repair_images, repair_citations, repair_links, repair_resource_paths, restore_cover_links, restore_navigation,
 )
 XHTML='http://www.w3.org/1999/xhtml'
 ET.register_namespace('',XHTML)
@@ -606,6 +606,11 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
             marker = simplify(marker)
             kept = {simplify(value) for value in kept}
             stats['simplified_characters'] = count
+        path_repairs += repair_resource_paths(files, trees, reference)
+        image_fixes = repair_images(files, trees, manifest, package_path, reference)
+        missing_inline = sum(fix['kind'] == 'missing_inline_image' for fix in image_fixes)
+        if missing_inline:
+            warnings.append(f'{missing_inline} inline image(s) missing in the source. Omitted broken placeholders. See the report for filenames.')
         if source_sections is not None:
             from sota_folio.convert.checks import source_section
             paths = {item.get("id"): reference(package_path, item.get("href", "")) for item in manifest}
@@ -751,21 +756,26 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
                     files.pop(name)
                 stats['invalid_page_map_entries'] = stats.get('invalid_page_map_entries',0) + removed
                 warnings.append(f'Ignored {removed} invalid print page references in {name}.')
+        citations = repair_citations(files, trees, nav_paths, reference)
+        for name in {fix['target_document'] for fix in citations}:
+            files[name] = ET.tostring(trees[name], encoding='utf-8', xml_declaration=True)
+        if citations:
+            stats['citations_repaired'] = len(citations)
         repaired_links = repair_links(files, trees, nav_paths, indexes, reference, missing_pages)
-        repairs = path_repairs + cover_repairs + missing_repairs + repaired_links
+        repairs = path_repairs + image_fixes + cover_repairs + missing_repairs + citations + repaired_links
         for name in {issue['document'] for issue in repairs}:
             tree = trees.get(name, indexes.get(name))
             if tree is not None:
                 files[name] = ET.tostring(tree, encoding='utf-8', xml_declaration=True)
         restore_navigation(files, package_path, pkg, reference, stats, warnings)
-        if path_repairs:
-            stats['resource_paths_repaired'] = len(path_repairs)
+        if path_repairs or any(f['kind'] == 'resource_path' for f in image_fixes):
+            stats['resource_paths_repaired'] = len(path_repairs) + sum(f['kind'] == 'resource_path' for f in image_fixes)
         if missing_repairs:
             stats['missing_resources_handled'] = len(missing_repairs)
             gaps = sum(issue['kind'] in {'missing_section', 'missing_illustration'} for issue in missing_repairs)
             if gaps:
                 warnings.append(f'Added {gaps} notice(s) for missing sections or illustrations. See the conversion report.')
-            else:
+            elif any(issue['kind'] != 'missing_guide_target' for issue in missing_repairs):
                 warnings.append('Omitted unavailable optional files. See the conversion report.')
         if cover_repairs:
             stats['cover_repairs'] = len(cover_repairs)

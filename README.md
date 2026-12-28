@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.10
+# Sōta Folio 1.3.11
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -11,6 +11,8 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 [Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
 
 ## What's new in 1.3
+
+- **Automatic reference repair in 1.3.11.** During conversion, Sōta Folio reconnects broken bracketed citations when a numbered entry is unique in a recognized bibliography. It looks for moved images by filename and uses embedded cover art for broken cover pages. When an inline image is absent and has only a generic label, the app removes the broken placeholder and reports the missing file. Descriptive captions and alternative text are preserved. The original book stays unchanged.
 
 - **Extra lossless compression in 1.3.10.** KFX conversion and Shrink can now reduce image storage without changing the pixels produced by your selected picture settings. This optional offline step may take several minutes.
 - **Pictures fitted to the Kindle screen.** KFX conversion and the **Shrink** tab now reduce pictures that are larger than a Paperwhite screen (1264 × 1680 pixels, or sideways for wide pictures). Pictures with small lettering or fine lines keep up to twice that size for zooming. The cover stays unchanged. Clear **Fit pictures to Kindle screen** or choose **Keep original** to turn this off.

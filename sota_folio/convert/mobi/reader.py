@@ -51,6 +51,9 @@ def _legacy_epub(folder,dest):
         if key in order or item.get('media-type') in {'text/html','application/xhtml+xml','text/x-oeb1-document'}:
             markup=_decode_markup(data)
             markup=re.sub(r'<mbp:pagebreak\b[^>]*?/?>','<div style="page-break-after:always"></div>',markup,flags=re.I)
+            # HTML5 ignores the slash on empty anchors and can duplicate the ID
+            # across every following paragraph until the next chapter.
+            markup=re.sub(r'<a\s+id="(filepos\d+)"\s*/>', r'<a id="\1"></a>', markup, flags=re.I)
             tree=html5lib.parse(markup,treebuilder='etree',namespaceHTMLElements=True)
             for parent in tree.iter():
                 for child in list(parent):

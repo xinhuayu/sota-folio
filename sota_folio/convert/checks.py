@@ -18,7 +18,7 @@ def preflight(source, config, report):
     if suffix == ".epub":
         report["preflight"]["check"] = "EPUB archive, package, XML and internal links"
         try:
-            validate_epub(source)
+            validate_epub(source, source_html=True)
         except (ValueError, KeyError, AttributeError, IndexError) as error:
             report["preflight"]["issues"].append({"message": str(error)})
         except BadZipFile as error:

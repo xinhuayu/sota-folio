@@ -71,7 +71,8 @@ def compress_azw3_images(source, destination, *, standard_jpegs=False, grayscale
                     if index == 0:
                         covers = _cover_records(data, first_resource)
                     if index >= first_resource and data.startswith((JPEG, PNG)):
-                        new_data = optimize_image(data)
+                        # An achromatic RGB thumbnail still needs three channels on Kindle.
+                        new_data = data if index in covers and data.startswith(JPEG) else optimize_image(data)
                         if len(new_data) < len(data):
                             data = new_data
                             optimized += 1

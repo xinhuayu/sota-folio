@@ -237,7 +237,9 @@ def add_start_landmark(archive, package_path, package, nav, nav_tree, path, frag
     landmark = next((node for node in body.findall(".//{*}nav")
                      if "landmarks" in node.get(EPUB_TYPE, "").split()), None)
     if landmark is None:
-        landmark = ET.SubElement(body, f"{{{XHTML}}}nav", {EPUB_TYPE: "landmarks", "hidden": "hidden"})
+        landmark = ET.SubElement(body, f"{{{XHTML}}}nav", {
+            EPUB_TYPE: "landmarks", "hidden": "hidden", "style": "display:none",
+        })
     for link in landmark.findall(".//{*}a"):
         types = link.get(EPUB_TYPE, "").split()
         if START_TYPES.intersection(types):
@@ -437,7 +439,7 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
     }
     samples = []
     for path in dict.fromkeys(spine_paths):
-        if path not in readable or path == nav:
+        if path not in readable:
             continue
         nodes = list(visible_nodes(docs[path].find("{*}body")))
         images = illustration_count(nodes)
@@ -450,7 +452,7 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
     return report, samples
 
 
-def verify_navigation(roundtrip, details, source_samples, *, expected_outline=None,
+def verify_navigation(roundtrip, details, source_samples, *, expected_outline=None, expanded_outline=None,
                       source_mathml_equations=0, source_mathml_inline=0, source_mathml_display=0):
     with ZipFile(roundtrip) as archive:
         package_path = ET.fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
@@ -494,7 +496,8 @@ def verify_navigation(roundtrip, details, source_samples, *, expected_outline=No
             problems.append("The KFX writer did not emit a start-reading location.")
         bad = []
         entries = read_navigation(archive, nav, ncx)
-        if expected_outline is not None and [(fold(e.label), e[2]) for e in entries] != expected_outline:
+        actual_outline = [(fold(e.label), e.depth) for e in entries]
+        if expected_outline is not None and actual_outline not in (expected_outline, expanded_outline):
             problems.append("The KFX contents order, labels or nesting changed.")
         headings = defaultdict(set)
         for path, tree in trees.items():
@@ -517,8 +520,6 @@ def verify_navigation(roundtrip, details, source_samples, *, expected_outline=No
         from io import BytesIO
         decoded, sections, broken = set(), [], []
         for path, tree in trees.items():
-            if path == nav:
-                continue
             images = links = 0
             for node in visible_nodes(tree.find("{*}body")):
                 if kind(node) == "a" and node.get("href"):

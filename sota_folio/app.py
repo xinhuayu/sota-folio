@@ -51,7 +51,7 @@ Pictures
 Grayscale makes KFX files smaller and keeps the cover in color. Choose Keep original for color-coded maps and charts.
 
 Kindle
-Connect the Kindle by USB. Turn on Copy to Kindle before conversion or select a verified result and click Copy to Kindle afterward. If a transfer fails, use Retry Kindle copy. A local copy is always saved first. A different book with the same name on the Kindle is skipped unless you turn on replacement in Settings, which backs it up on this computer first.
+Connect the Kindle by USB. Turn on Copy to Kindle before conversion or select a verified result and click Copy to Kindle afterward. If a book needs review, open Details and choose Copy to Kindle anyway to confirm a one-time transfer. If a transfer fails, use Retry Kindle copy. A local copy is always saved first. A different book with the same name on the Kindle is skipped unless you turn on replacement in Settings, which backs it up on this computer first.
 
 Other tabs
 Clean removes watermarks and whitens paper. Shrink makes smaller copies of finished Kindle books. Read opens a book in your browser."""
@@ -593,8 +593,12 @@ class App:
                         ("Details", lambda: self.show_text("Details",
                             f"{book.path}\nSaved to {output}\n{sizes}\n\n{conversion_summary(report, full_corrections=True)}"))])
         action_row(area, actions, gap)
-        if not book.active and self.suffix in model.KINDLE_COPY and not report.get("kindle_verified") and can_copy(report):
-            ttk.Button(area, text="Retry Kindle copy" if report.get("kindle_error") else "Copy to Kindle",
+        if (not book.active and self.suffix in model.KINDLE_COPY and not report.get("kindle_verified")
+                and can_copy(report, allow_review=True)):
+            label = "Retry Kindle copy" if report.get("kindle_error") else "Copy to Kindle"
+            if model.needs_review(report):
+                label = "Copy to Kindle anyway"
+            ttk.Button(area, text=label,
                        command=lambda: self.copy_saved(book)).grid(sticky="w", pady=(0, gap))
         if copy := (report.get("pdf_cleanup") or {}).get("cleaned_pdf"):
             wrapped(area, f"Cleaned PDF: {Path(copy).name}", style="Good.TLabel").grid(sticky="ew")
@@ -814,6 +818,17 @@ class App:
         label("Pictures")
         choice("pictures", {name: value for name, value in model.PICTURES.items()
                             if self.suffix == ".kfx" or value not in model.KFX_PICTURES})
+        if self.suffix == ".kfx":
+            pictures = self.variables[-1]
+            fit = ttk.Checkbutton(area, text="Fit pictures to Kindle screen", variable=keep(
+                "fit_screen", tk.BooleanVar(area, book.settings.fit_screen)))
+            fit.grid(sticky="w")
+            ttk.Checkbutton(area, text="Extra lossless compression (slow)", variable=keep(
+                "extra_lossless", tk.BooleanVar(area, book.settings.extra_lossless))).grid(sticky="w", pady=(0, gap))
+
+            def original(*_):
+                fit.state(["disabled" if model.PICTURES[pictures.get()] == "lossless" else "!disabled"])
+            pictures.trace_add("write", original)
         self.more_button = ttk.Button(area, text="▼  Fewer options" if self.more else "▶  More options",
                                       style="More.TButton", command=self.toggle_more)
         self.more_button.grid(sticky="ew", pady=(0, gap))
@@ -850,6 +865,8 @@ class App:
                 sticky="w", pady=(gap, 0))
             wrapped(area, "Pages, language and file name stay with each book.", style="Muted.TLabel").grid(sticky="ew")
         set_enabled(area, not book.active)
+        if self.suffix == ".kfx" and not book.active:
+            original()
         if book.active:
             for child in area.winfo_children():
                 if isinstance(child, ttk.Combobox):
@@ -938,9 +955,9 @@ class App:
         romanize = self.preferences.romanize
         stems = {book: model.output_stem(book, romanize) for book in chosen}
         planned = {}
-        if device is not None:
+        if suffix in model.KINDLE_COPY:
             limit = 240
-            if device["kind"] == "folder":
+            if device and device["kind"] == "folder":
                 target = Path(device["path"])
                 limit = folder_filename_limit(target.parent / "EPUB Books" if suffix == ".epub" else target)
             try:
@@ -963,8 +980,9 @@ class App:
             report["original_bytes"] = source.stat().st_size
             report["saved_bytes"] = target.stat().st_size
             report["saved_sha256"] = file_digest(target)
-            if device is not None:
+            if planned:
                 report["copy_plan"] = planned[book]
+            if device is not None:
                 copy_report(report, target, device, planned[book], replacing, backup, job.cancel.is_set())
             return report
 
@@ -1107,8 +1125,20 @@ class App:
     def copy_saved(self, book):
         suffix = self.suffix
         report = book.report_for(suffix)
-        if self.busy_message() or suffix not in model.KINDLE_COPY or not can_copy(report):
+        if self.busy_message() or suffix not in model.KINDLE_COPY or not can_copy(report, allow_review=True):
             return
+        override = model.needs_review(report)
+        if override:
+            notices = [w for w in report.get("warnings", []) if not w.startswith(
+                ("Kindle copy skipped.", "Local book saved. Kindle copy failed."))]
+            reason = "\n".join(notices[:3])[:550] or "Some conversion checks did not pass. See Details."
+            if not messagebox.askyesno(
+                    "Copy to Kindle anyway?",
+                    f"{Path(report['output']).name}\n\n{reason}\n\n"
+                    "The book may have missing or incorrect content. Copy this file once anyway? "
+                    "This may replace a previous Kindle copy after backup.",
+                    icon="warning", default="no", parent=self.root):
+                return
         device = self.choose_kindle()
         if device is None:
             return
@@ -1124,7 +1154,7 @@ class App:
             updated["warnings"] = [w for w in report.get("warnings", [])
                                    if not w.startswith(("Local book saved. Kindle copy failed.", "Kindle copy skipped."))
                                    and w != report.get("kindle_thumbnail_warning")]
-            copy_report(updated, target, device, plan, replacing, backup, False)
+            copy_report(updated, target, device, plan, replacing, backup, False, review_confirmed=override)
             return updated
 
         def event(kind, item, value):
@@ -1231,9 +1261,9 @@ class App:
         ttk.Checkbutton(form, text="Compact text in AZW3 files (not used when copying to a Kindle)", variable=compact,
                         command=changed).grid(sticky="w", pady=2)
         ttk.Label(form, text="Kindle", style="Heading.TLabel").grid(sticky="w", pady=(points(self.root, 9), 0))
-        ttk.Checkbutton(form, text="Back up, then replace a different book with the same name",
+        ttk.Checkbutton(form, text="Also replace unrecognized books with the same filename",
                         variable=self.replace_on_kindle).grid(sticky="w", pady=2)
-        wrapped(form, "This choice is turned off again when you close Sōta Folio.", style="Muted.TLabel").grid(sticky="ew")
+        wrapped(form, "Previously sent books update automatically with a backup. KFX covers refresh too. The override above resets on exit.", style="Muted.TLabel").grid(sticky="ew")
         shown = tk.StringVar(window, f"Backups go to {self.preferences.backup_folder}")
         folder_label = wrapped(form, textvariable=shown)
         folder_label.grid(sticky="ew", pady=(4, 2))
@@ -1442,9 +1472,11 @@ def shorten(name, limit=44):
     return name if len(name) <= limit else name[:limit - 14] + "…" + name[-13:]
 
 
-def can_copy(report):
-    return bool(report and report.get("saved_sha256") and report.get("status") == "passed"
-                and report.get("validation", {}).get("status") != "needs review")
+def can_copy(report, *, allow_review=False):
+    if not report or not report.get("saved_sha256") or report.get("skipped"):
+        return False
+    states = ("passed", "needs review") if allow_review else ("passed",)
+    return report.get("status") in states and report.get("validation", {}).get("status", "passed") in states
 
 
 def file_digest(path):
@@ -1460,21 +1492,21 @@ def size_summary(report):
     return f"{before/scale:,.1f} → {after/scale:,.1f} {unit}"
 
 
-def copy_report(report, target, device, planned, replacing, backup, cancelled):
+def copy_report(report, target, device, planned, replacing, backup, cancelled, *, review_confirmed=False):
     """Copy one saved book and record the outcome. The local book is kept whatever happens."""
     from sota_folio.convert.checks import save_conversion_report
-    from sota_folio.kindle.transfer import copy_to_kindle
+    from sota_folio.kindle.history import send_book
 
     warnings = report.setdefault("warnings", [])
     if cancelled:
         report["kindle_skipped"] = "Cancelled after local save. No Kindle copy started."
-    elif report.get("status") == "needs review" or report.get("validation", {}).get("status") == "needs review":
+    elif model.needs_review(report) and not (review_confirmed and can_copy(report, allow_review=True)):
         report["kindle_skipped"] = "Review the conversion checks before copying."
     else:
-        name, numbered = planned
+        if review_confirmed and model.needs_review(report):
+            report["kindle_review_override"] = True
         try:
-            report.update(copy_to_kindle(target, device, name=name, replace_existing=replacing and not numbered,
-                                         backup_folder=backup))
+            report.update(send_book(report, target, device, planned, replacing, backup))
             if not report.get("kindle_verified") and not report.get("kindle_skipped"):
                 report["kindle_error"] = "USB verification did not complete."
         except Exception as error:

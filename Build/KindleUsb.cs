@@ -46,7 +46,7 @@ interface PropertyKeys { void Count(); void At(); void Add(ref Key key); }
 public class Request {
  public string action, device, source, name, backup_folder, thumbnail, thumbnail_book_sha256;
  public bool replace_existing;
- public string transfer_id;
+ public string transfer_id, previous_sha256;
 }
 class KindleUsb {
  static Content content;static Properties properties;static Resources resources;
@@ -90,13 +90,15 @@ class KindleUsb {
    output.Flush(true);if(total!=expected)throw new IOException("Original backup size mismatch; Kindle file kept.");
   }}finally{Marshal.FreeHGlobal(got);Marshal.ReleaseComObject(stream);}
  }
- static string ReplaceBook(string parent,string name,string oldId,string source,string expected,string backupRoot,string transferId,long oldSize,bool jpeg=false){
+ static string ReplaceBook(string parent,string name,string oldId,string source,string expected,string backupRoot,string transferId,long oldSize,bool jpeg=false,string previous=null){
   if(System.String.IsNullOrWhiteSpace(backupRoot))throw new IOException("Choose a computer backup folder before replacing books.");
   if(System.String.IsNullOrEmpty(transferId))transferId=DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N");
   if(!Regex.IsMatch(transferId,@"\A[0-9]{8}-[0-9]{6}-[a-f0-9]{32}\z"))throw new IOException("Invalid Kindle transfer identifier.");
   string session=Path.Combine(Path.GetFullPath(backupRoot),transferId);
   Directory.CreateDirectory(LocalPath(session));string backup=Path.Combine(session,name),manifest=Path.Combine(session,"Transfer.json");
-  string oldHash=HashDevice(oldId);ReadBackup(oldId,backup,oldSize);
+  string oldHash=HashDevice(oldId);
+  if(previous!=null && oldHash!=previous)throw new IOException("The Kindle file changed since the last transfer. Existing copy kept.");
+  ReadBackup(oldId,backup,oldSize);
   if(HashFile(backup)!=oldHash||Size(oldId)!=oldSize||HashDevice(oldId)!=oldHash)throw new IOException("Original backup did not verify; Kindle file kept. Backup: "+backup);
   var json=new JavaScriptSerializer();
   Action<string> record=status=>File.WriteAllText(LocalPath(manifest),json.Serialize(new{status=status,target=name,backup=backup,original_sha256=oldHash,new_sha256=expected}),Encoding.UTF8);
@@ -244,7 +246,7 @@ class KindleUsb {
                        oldSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
     if(oldSize!=new FileInfo(source).Length||HashDevice(objectId)!=expected){
      if(request.action!="copy"||!request.replace_existing){File.WriteAllText(args[1],json.Serialize(new{kindle_skipped="A different book already uses this filename; the existing file was kept."}),Encoding.UTF8);return 0;}
-     backup=ReplaceBook(parent,name,objectId,source,expected,request.backup_folder,request.transfer_id,oldSize);replaced=true;
+     backup=ReplaceBook(parent,name,objectId,source,expected,request.backup_folder,request.transfer_id,oldSize,false,request.previous_sha256);replaced=true;
     }
    }else{
     if(request.action=="verify")throw new IOException("The requested Kindle copy was not found");

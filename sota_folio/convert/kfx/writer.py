@@ -175,9 +175,26 @@ def _prepare_epub(source, prepared):
         entries = read_navigation(archive, nav, ncx)
         labels = [" ".join(entry.label.split()) for entry in entries if entry.label]
         navigation["_outline"] = [(fold(entry.label), entry[2]) for entry in entries]
+        # Publishers may truncate the visible TOC while retaining deeper NCX levels.
+        if entries and nav and ncx and ncx in archive.NameToInfo:
+            try:
+                full = read_navigation(archive, None, ncx)
+            except ET.ParseError:
+                full = []
+            if _deeper_outline(entries, full):
+                navigation["_expanded_outline"] = [(fold(e.label), e.depth) for e in full]
         title = package.findtext("{*}metadata/{*}title", "")
         author = package.findtext("{*}metadata/{*}creator", "")
         return labels, navigation, source_samples, cover, (title, author)
+
+
+def _deeper_outline(entries, full):
+    if not entries or len(full) <= len(entries):
+        return False
+    depth = max(e.depth for e in entries)
+    def key(entry):
+        return entry.target, fold(entry.label), entry.depth
+    return [key(e) for e in entries] == [key(e) for e in full if e.depth <= depth]
 
 
 def _run(*args, link_warnings=None):
@@ -381,7 +398,7 @@ def _library_warnings(expected, metadata):
     return warnings
 
 
-def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False, adaptive_ink=False, keep_color_cover=False):
+def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False, adaptive_ink=False, keep_color_cover=False, fit_screen=False, standard_jpegs=False, extra_lossless=False):
     from PIL import Image
 
     prepared = work / "kfx-source.epub"
@@ -434,15 +451,22 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         "contents_entries_recovered": recovered,
         "link_warnings": link_warnings,
     }
-    if high_quality_images or grayscale or adaptive_ink:
+    if high_quality_images or grayscale or adaptive_ink or fit_screen or standard_jpegs or extra_lossless:
         from sota_folio.convert.kfx.images import compress_kfx_images
 
         compact = work / "kfx-optimized.kfx"
-        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale, adaptive_ink=adaptive_ink, keep_color_cover=keep_color_cover)
+        report = compress_kfx_images(generated, compact, high_quality=high_quality_images, grayscale=grayscale, adaptive_ink=adaptive_ink, keep_color_cover=keep_color_cover, fit_screen=fit_screen, standard_jpegs=standard_jpegs, extra_lossless=extra_lossless)
         result["image_optimization"] = {
             "bytes_saved": report["original_bytes"] - report["output_bytes"],
             "jpeg_images": report["jpeg_images"], "lossless_images": report["optimized_images"],
         }
+        if extra_lossless and not report.get("skipped"):
+            for key in ("extra_lossless_bytes", "extra_lossless_images"):
+                result["image_optimization"][key] = report[key]
+        elif standard_jpegs and not extra_lossless:
+            result["image_optimization"]["standard_jpegs"] = report.get("standard_jpegs", 0)
+        if fit_screen:
+            result["image_optimization"]["resized_images"] = report.get("resized_images", 0)
         if adaptive_ink:
             result["image_optimization"]["ink_images"] = report.get("ink_images", 0)
         if grayscale:
@@ -459,6 +483,7 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
         _run("convert", "--quiet", generated, roundtrip)
         navigation["issues"] = verify_navigation(
             roundtrip, details, source_samples, expected_outline=navigation.pop("_outline", None),
+            expanded_outline=navigation.pop("_expanded_outline", None),
             source_mathml_equations=navigation["source_mathml_equations"],
             source_mathml_inline=navigation["source_mathml_inline"],
             source_mathml_display=navigation["source_mathml_display"],

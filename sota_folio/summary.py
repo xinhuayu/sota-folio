@@ -59,9 +59,21 @@ def conversion_summary(report, *, full_corrections=False):
                 detail = f"{report['ink_images']} drawings compressed with Adaptive Ink"
             if "grayscale_images" in report:
                 detail = f"{report['grayscale_images']} images processed in grayscale mode"
+            if "extra_lossless_images" in report:
+                extra = (f"Lossless pass saved {display_size(report['extra_lossless_bytes'])}"
+                         f" across {report['extra_lossless_images']} pictures")
+                detail = (detail + " · " if report.get("high_quality") or "ink_images" in report
+                          or "grayscale_images" in report else "") + extra
+            if report.get("resized_images"):
+                detail += f" · {report['resized_images']} oversized pictures fitted to the screen"
+            if report.get("standard_jpegs"):
+                detail += f" · {report['standard_jpegs']} JPEGs made faster to open"
         else:
-            change = f"Saved {display_size(saved)} ({saved / before:.1%})"
+            change = (f"Saved {display_size(saved)} ({saved / before:.1%})" if saved >= 0
+                      else f"Increased by {display_size(-saved)} ({-saved / before:.1%})")
             detail = f"{report['optimized_images']} images optimized without losing detail"
+            if report.get("standard_jpegs"):
+                detail += f" · {report['standard_jpegs']} JPEGs made faster to open"
         summary = f"{display_size(before)} → {display_size(after)}\n{change} · {detail}"
         warnings = report.get("warnings", [])
         return summary + ("\n\n" + "\n".join(warnings) if warnings else "")
@@ -124,7 +136,9 @@ def conversion_summary(report, *, full_corrections=False):
             summary += "\n" + check["issues"][0]
     if report.get("report_error"):
         summary += "\nThe final report could not be saved."
-    if report.get("status") == "needs review":
+    if report.get("kindle_review_override"):
+        summary += "\nOne-time Kindle copy approved. Conversion still needs review."
+    elif report.get("status") == "needs review":
         summary += "\nNeeds review before copying to Kindle"
     if report.get("cleanup"):
         cleanup = report["cleanup"]
@@ -135,6 +149,8 @@ def conversion_summary(report, *, full_corrections=False):
     optimized = report.get("validation", {}).get("image_optimization")
     if optimized and optimized["bytes_saved"]:
         summary += f"\nKFX images · Saved {display_size(optimized['bytes_saved'])}"
+        if "extra_lossless_bytes" in optimized:
+            summary += f" · Includes {display_size(optimized['extra_lossless_bytes'])} from extra lossless compression"
         if "ink_images" in optimized:
             summary += f" · Adaptive Ink processed {optimized['ink_images']} drawings"
     recovered = report.get("validation", {}).get("contents_entries_recovered", 0)

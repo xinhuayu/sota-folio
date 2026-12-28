@@ -21,6 +21,7 @@ KFX_MODES = {
     "Adaptive Ink for line drawings": dict(adaptive_ink=True),
 }
 AZW3_MODES = {
+    "Grayscale, color cover": "gray",
     "No loss of detail": "lossless",
     "High-quality JPEG": "high",
     "JPEG for older readers": "jpeg",
@@ -262,25 +263,34 @@ class ShrinkTab(ttk.Frame):
         side = ttk.Frame(self, padding=(gap, 0, 0, 0))
         side.grid(row=0, column=1, rowspan=2, sticky="nsew")
         side.columnconfigure(0, weight=1)
-        side.rowconfigure(7, weight=1)
+        side.rowconfigure(8, weight=1)
+        self.fit_screen = tk.BooleanVar(value=True)
         self.kfx_mode = tk.StringVar(value=next(iter(KFX_MODES)))
         self.azw3_mode = tk.StringVar(value=next(iter(AZW3_MODES)))
         self.only_smaller = tk.BooleanVar(value=True)
         ttk.Label(side, text="Pictures in KFX books").grid(row=0, column=0, sticky="w")
-        ttk.Combobox(side, textvariable=self.kfx_mode, values=tuple(KFX_MODES), state="readonly").grid(
-            row=1, column=0, sticky="ew", pady=(2, gap))
-        ttk.Label(side, text="Pictures in AZW3 books").grid(row=2, column=0, sticky="w")
+        kfx = ttk.Combobox(side, textvariable=self.kfx_mode, values=tuple(KFX_MODES), state="readonly")
+        kfx.grid(row=1, column=0, sticky="ew", pady=(2, 4))
+        kfx.bind("<<ComboboxSelected>>", lambda event: self.refresh())
+        options = ttk.Frame(side)
+        options.grid(row=2, column=0, sticky="w", pady=(0, gap))
+        self.extra_lossless = tk.BooleanVar(value=False)
+        self.fit = ttk.Checkbutton(options, text="Fit pictures to Kindle screen", variable=self.fit_screen)
+        self.fit.grid(sticky="w")
+        ttk.Checkbutton(options, text="Extra lossless compression (slow)",
+                        variable=self.extra_lossless).grid(sticky="w")
+        ttk.Label(side, text="Pictures in AZW3 books").grid(row=3, column=0, sticky="w")
         azw3 = ttk.Combobox(side, textvariable=self.azw3_mode, values=tuple(AZW3_MODES), state="readonly")
-        azw3.grid(row=3, column=0, sticky="ew", pady=(2, 4))
+        azw3.grid(row=4, column=0, sticky="ew", pady=(2, 4))
         azw3.bind("<<ComboboxSelected>>", lambda event: self.refresh())
         self.smaller = ttk.Checkbutton(side, text="Save only copies that get smaller", variable=self.only_smaller)
-        self.smaller.grid(row=4, column=0, sticky="w", pady=(0, gap))
+        self.smaller.grid(row=5, column=0, sticky="w", pady=(0, gap))
         wrapped(side, "KFX compression is for books made by Sōta Folio. Choose “No loss of detail” for "
-                      "color-coded maps and diagrams.", style="Muted.TLabel").grid(row=5, column=0, sticky="ew")
+                      "color-coded maps and diagrams.", style="Muted.TLabel").grid(row=6, column=0, sticky="ew")
         self.button = ttk.Button(side, text="Save smaller copies…", command=self.start)
-        self.button.grid(row=6, column=0, sticky="w", pady=gap)
+        self.button.grid(row=7, column=0, sticky="w", pady=gap)
         self.details = wrapped(side)
-        self.details.grid(row=7, column=0, sticky="new")
+        self.details.grid(row=8, column=0, sticky="new")
         self.refresh()
 
     def choose(self):
@@ -321,6 +331,7 @@ class ShrinkTab(ttk.Frame):
         else:
             self.empty.place(relx=.5, rely=.45, anchor="center")
         self.button.state(["!disabled" if self.paths and not self.app.job else "disabled"])
+        self.fit.state(["!disabled" if KFX_MODES[self.kfx_mode.get()] else "disabled"])
         self.smaller.state(["!disabled" if AZW3_MODES[self.azw3_mode.get()] == "jpeg" else "disabled"])
         self.show_details()
 
@@ -339,7 +350,11 @@ class ShrinkTab(ttk.Frame):
             messagebox.showerror("Choose another folder", "Choose a folder that does not hold the original books.",
                                  parent=self.app.root)
             return
-        kfx = KFX_MODES[self.kfx_mode.get()]
+        kfx = dict(KFX_MODES[self.kfx_mode.get()])
+        if kfx and self.fit_screen.get():
+            kfx["fit_screen"] = True
+        kfx["extra_lossless"] = self.extra_lossless.get()
+        kfx["standard_jpegs"] = not kfx["extra_lossless"]
         azw3, only_smaller = AZW3_MODES[self.azw3_mode.get()], self.only_smaller.get()
         romanize = self.app.preferences.romanize
 
@@ -360,7 +375,8 @@ class ShrinkTab(ttk.Frame):
                 return jpeg_compatible_azw3(source.resolve(), target, only_smaller=only_smaller)
             from sota_folio.convert.azw3.images import compress_azw3_images
             return compress_azw3_images(source.resolve(), available_output(
-                folder, stem, ".azw3", label="Yasuoban" if romanize else "compressed"))
+                folder, stem, ".azw3", label="Yasuoban" if romanize else "compressed"),
+                standard_jpegs=True, grayscale_jpegs=azw3 == "gray")
 
         self.results = {path: ("Waiting", "") for path in self.paths}
         self.app.start_job(self.paths, shrink, "Compressing", self.progress, self.refresh, cancel=False)

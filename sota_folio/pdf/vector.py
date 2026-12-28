@@ -137,3 +137,18 @@ def fraction_crops(page_rect, lines, fractions):
                     crop |= box
         crops.append((crop + (-2, -1.5, 2, 1.5)) & page_rect)
     return _merge(crops, 2, 0)
+
+
+def symbol_crops(page, lines):
+    """Keep equations containing extensible Symbol delimiters as complete images."""
+    pieces = [line_rect(row) for row in lines
+              if any("\uf8eb" <= char <= "\uf8fe" for char in row["text"])]
+    crops = []
+    for bounds in _merge(pieces, 65, 2):
+        crop = fitz.Rect(bounds)
+        for row in lines:
+            box = line_rect(row)
+            if bounds.y0 <= (box.y0 + box.y1) / 2 <= bounds.y1:
+                crop |= box
+        crops.append((crop + (-2, -2, 2, 2)) & page.rect)
+    return _merge(crops, 2, 0)

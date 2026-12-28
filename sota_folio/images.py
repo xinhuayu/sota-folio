@@ -130,6 +130,43 @@ def _jpeg_candidate(data, grayscale, progressive):
         api.tj3Destroy(handle)
 
 
+def standard_jpeg(data, *, grayscale=False):
+    """Turn a progressive JPEG into a standard one, which readers decode much faster.
+
+    The stored coefficients are copied, so brightness never changes. With grayscale
+    the color planes are dropped, which a gray screen would decode and discard.
+    """
+    if not data.startswith(JPEG):
+        return data
+    try:
+        with Image.open(BytesIO(data)) as source:
+            source.load()
+            gray = grayscale and source.mode == "RGB" and source.info.get("adobe_transform") != 0
+            if source.mode not in ("L", "RGB") or not (source.info.get("progressive") or gray):
+                return data
+            candidate = _jpeg_candidate(data, gray, False)
+            if candidate == data:
+                return data
+            with Image.open(BytesIO(candidate)) as image:
+                image.load()
+                if (image.format != "JPEG" or image.size != source.size or image.info.get("progressive")
+                        or image.mode != ("L" if gray else source.mode)
+                        or any(image.info.get(key) != source.info.get(key) for key in VISUAL_METADATA
+                               if not (gray and key == "icc_profile"))):
+                    return data
+                if gray:
+                    with Image.open(BytesIO(data)) as luma:
+                        luma.draft("L", luma.size)      # the stored brightness plane itself
+                        same = luma.mode == "L" and luma.size == image.size and luma.tobytes() == image.tobytes()
+                else:
+                    same = image.tobytes() == source.tobytes()
+                return candidate if same else data
+    except OSError as error:
+        if getattr(error, "winerror", None) is not None:
+            raise
+        return data
+
+
 def _png_candidate(image, **options):
     with BytesIO() as buffer:
         image.save(buffer, "PNG", optimize=True, **options)

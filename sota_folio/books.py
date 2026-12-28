@@ -48,6 +48,8 @@ class Settings:
     exact_watermark: str = ""
     # These are preferences that can be used for every book.
     pictures: str = "grayscale"
+    fit_screen: bool = True
+    extra_lossless: bool = False
     reader_formatting: bool = True
     join_paragraphs: bool = True
     remove_footnotes: bool = False
@@ -257,6 +259,8 @@ def conversion_config(book, suffix, *, text_compression="palmdoc"):
         "kfx_grayscale": pictures == "grayscale",
         "keep_color_cover": True,
         "kfx_adaptive_ink": pictures == "ink",
+        "kfx_extra_lossless": suffix == ".kfx" and s.extra_lossless,
+        "kfx_fit_screen": suffix == ".kfx" and s.fit_screen and pictures != "lossless",
     }
     if book.equations and suffix == ".kfx":
         config["equation_review"] = book.equations
@@ -322,13 +326,17 @@ def mentioned_pages(text):
     return tuple(dict.fromkeys(found))
 
 
+def needs_review(report):
+    return report.get("status") == "needs review" or report.get("validation", {}).get("status") == "needs review"
+
+
 def things_to_check(report):
     """Everything the converter reported that a person should look at."""
     if not report:
         return []
     found = []
-    if report.get("status") == "needs review" and not report.get("ocr_no_text"):
-        found.append(Check("The saved book did not pass every check. Open it before copying it to a Kindle."))
+    if needs_review(report) and not report.get("ocr_no_text"):
+        found.append(Check("The saved book did not pass every check. Compare it with the original."))
     for name, pages in (report.get("ocr_details") or {}).get("uncertain_speakers", {}).items():
         where = ", ".join(map(str, pages))
         found.append(Check(f"Check speaker {name} on PDF pages {where}. Kept the recognized name.", tuple(pages)))
@@ -363,7 +371,7 @@ def result_state(report):
         return "Skipped"
     if report.get("kindle_error"):
         return "Copy failed"
-    if report.get("status") == "needs review" or report.get("validation", {}).get("status") == "needs review":
+    if needs_review(report):
         return "Needs review"
     if report.get("kindle_skipped"):
         return "Copy skipped"

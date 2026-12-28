@@ -688,6 +688,58 @@ term changes indepe-</p><p>ndently.</p>
             self.assertEqual((book.pages, book.settings.first_page, book.settings.last_page), (10, "3", "7"))
             root.update_idletasks()
 
+    def test_window_review_override(self):
+        make_pdf(self.source)
+        root = tk.Tk()
+        root.withdraw()
+        window = app.App(root)
+        self.addCleanup(window.close)
+        window.output_format.set("EPUB")
+        window.format_changed()
+        window.add_books([self.source])
+        b, = window.books
+        pump(root, lambda: b.pages and b.marks is not None)
+        window.convert()
+        pump(root, lambda: window.job is None)
+        report = b.report_for(".epub")
+        report.update(status="needs review", warnings=["Check navigation.", "Kindle copy skipped. Review first."],
+                      kindle_skipped="Review first.")
+        self.assertFalse(app.can_copy(report))
+        self.assertFalse(app.can_copy(dict(report, status="failed"), allow_review=True))
+        self.assertFalse(app.can_copy(dict(report, saved_sha256=""), allow_review=True))
+        window.fill_panel()
+        def click():
+            button, = buttons(window.result_area, "Copy to Kindle anyway")
+            button.invoke()
+        docs = self.folder / "usb" / "documents"
+        docs.mkdir(parents=True)
+        device = dict(id="test", kind="folder", path=str(docs))
+        saved = Path(report["output"])
+        original = saved.read_bytes()
+        with patch.object(window, "choose_kindle", return_value=device) as choose, \
+             patch.object(app.messagebox, "askyesno", side_effect=[False, True, True]) as confirm, \
+             patch("sota_folio.kindle.transfer.discover_kindles", return_value=[device]):
+            click()
+            choose.assert_not_called()
+            self.assertIn("Check navigation.", confirm.call_args.args[1])
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            saved.write_bytes(b"changed")
+            click()
+            pump(root, lambda: window.job is None)
+            self.assertFalse((docs.parent / "EPUB Books").exists())
+            saved.write_bytes(original)
+            click()
+            pump(root, lambda: window.job is None)
+            result = b.report_for(".epub")
+            self.assertTrue(result.get("kindle_verified"), result)
+            self.assertEqual(Path(result["kindle_copy"]).read_bytes(), original)
+            self.assertEqual(result["status"], "needs review")
+            self.assertIn("Check navigation.", result["warnings"])
+            self.assertNotIn("kindle_skipped", result)
+            self.assertTrue(json.loads(Path(result["report_path"]).read_text("utf8"))["kindle_review_override"])
+            self.assertFalse(list(buttons(window.result_area, "Copy to Kindle anyway")))
+            self.assertEqual(confirm.call_count, 3)
+
     def test_window_copy_retry(self):
         make_pdf(self.source)
         root = tk.Tk()

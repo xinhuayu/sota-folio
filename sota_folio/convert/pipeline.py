@@ -124,7 +124,13 @@ def _convert_book(src,dest,cfg,force,report):
 
    cover_source=work/'kindle-cover.epub'
    cover=prepare_epub_cover(clean,cover_source,_index_href)
-   convert_epub(cover_source,output,optimize_images=False,text_compression=cfg.get('azw3_text_compression','palmdoc'))
+   faster=cfg.get("azw3_standard_jpegs",cfg.get("optimize_images",True))
+   written=work/'written.azw3' if faster else output
+   convert_epub(cover_source,written,optimize_images=False,text_compression=cfg.get('azw3_text_compression','palmdoc'))
+   if faster:
+    from sota_folio.convert.azw3.images import compress_azw3_images
+    compress_azw3_images(written,work/'faster.azw3',standard_jpegs=True)
+    shutil.copyfile(work/'faster.azw3',output)
    sections=Sectionizer(str(output))
    header=MobiHeader(sections,0)
    offsets=sections.sectionoffsets
@@ -137,7 +143,7 @@ def _convert_book(src,dest,cfg,force,report):
   elif dest.suffix.lower()=='.kfx':
    from sota_folio.convert.kfx.writer import write_kfx
    default_gray = not any(cfg.get(k) for k in ("kfx_high_quality_images","kfx_adaptive_ink","jpeg_compatibility")) and cfg.get("optimize_images",True)
-   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",default_gray),keep_color_cover=cfg.get("keep_color_cover","kfx_grayscale" not in cfg),adaptive_ink=cfg.get("kfx_adaptive_ink",False))
+   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",default_gray),keep_color_cover=cfg.get("keep_color_cover","kfx_grayscale" not in cfg),adaptive_ink=cfg.get("kfx_adaptive_ink",False),fit_screen=cfg.get("kfx_fit_screen",False),extra_lossless=cfg.get("kfx_extra_lossless",False),standard_jpegs=cfg.get("kfx_standard_jpegs",cfg.get("optimize_images",True)))
    report['warnings'].extend(report['validation'].get('metadata_warnings', []))
    report['warnings'].extend(report['validation'].get('image_warnings', []))
    if warning:=report['validation'].get('cover_warning'):

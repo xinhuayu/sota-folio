@@ -623,6 +623,11 @@ def ruled_artwork(page, cfg, lines):
             caption = nearby_figure_caption(plot, captions)
             if caption and any(plot.intersects(line_rect(l)) for l in lines if l is not caption):
                 regions.append((chart_crop(plot, caption, list(pdf_lines(page)), [], page.rect), None))
+    # Tall Symbol delimiters use private glyph pieces that lose their layout as text.
+    from .vector import symbol_crops
+    for crop in symbol_crops(page, lines):
+        if not any((crop & old).get_area() >= crop.get_area() * .65 for old, _ in regions):
+            regions.append((crop, None))
     if not drawings:
         return regions
     strokes = list(segments(drawings))
@@ -1777,9 +1782,25 @@ def printed_contents_headings(doc, cfg, pages):
     entries, toc_pages = [], set()
     part_pattern = re.compile(r"^(第[一二三四五六七八九十百\d]+(?:部分|篇|部|卷))[I|Ⅰ]?$", re.I)
     entry_pattern = re.compile(r"^(.+?)\s*(?:[/／]|[.．…·]{2,}|\s+)\s*(\d{1,4})\s*$")
+    english_toc = False
+    complete_pages = set()
     in_part = False
     for p in range(1, min(len(doc), 60) + 1):
         rows = page_lines(doc[p - 1], cfg)
+        # A right-aligned folio can be its own PDF text run.
+        label = next((r for r in rows[:4] if heading_key(r["text"]) in
+                      {"contents", "tableofcontents"}), None)
+        if label or (english_toc and p - 1 in toc_pages):
+            english_toc = True
+            joined = []
+            for row in rows:
+                if (joined and re.fullmatch(r"[0-9]{1,4}", row["text"].strip())
+                        and row["x"] > joined[-1]["x"]
+                        and abs(row["y"] - joined[-1]["y"]) < row["size"] * .55):
+                    joined[-1]["text"] += " " + row["text"].strip()
+                else:
+                    joined.append(dict(row))
+            rows = joined
         # Older English contents often wrap a numbered title before its folio.
         merged = []
         index = 0
@@ -1806,6 +1827,9 @@ def printed_contents_headings(doc, cfg, pages):
         if sum(m is not None for m in found) < 4 or numbered < 3:
             continue
         toc_pages.add(p)
+        if (label or p-1 in complete_pages) and all(m or heading_key(row["text"]) in {"contents", "tableofcontents"}
+                               for row, m in zip(rows, found)):
+            complete_pages.add(p)
         part = None
         for row, match in zip(rows, found):
             label = part_pattern.fullmatch(normalize(row["text"]))
@@ -1815,6 +1839,8 @@ def printed_contents_headings(doc, cfg, pages):
             if not match:
                 continue
             title, printed = match[1].strip(), int(match[2])
+            if english_toc:
+                title = " ".join(title.split())
             if part:
                 title = part + " " + title
                 level, in_part, part = 1, True, None
@@ -1870,6 +1896,14 @@ def printed_contents_headings(doc, cfg, pages):
         headings.append(dict(title=title, level=entry["level"], page=p, match=actual))
     if len(headings) < max(3, math.ceil(len(entries) * 0.7)):
         return []
+    # Only replace a whole printed list when every row has a distinct,
+    # independently confirmed destination in the requested range.
+    if (complete_pages == toc_pages and english_toc and toc_pages <= pages and len(headings) == len(entries)
+            and all(h["page"] in pages for h in headings)
+            and all(a["page"] < b["page"] for a,b in zip(headings, headings[1:]))
+            and max(toc_pages) < headings[0]["page"]):
+        cfg["_linked_contents"] = sorted(toc_pages)
+        headings.insert(0, dict(title="Contents", level=1, page=min(toc_pages)))
     return [h for h in headings if h["page"] in pages]
 
 
@@ -1964,12 +1998,80 @@ def reconcile_bookmarks(doc, cfg, pages, headings, repairs, warnings):
     headings[:] = [h for h in headings if not h.get("_duplicate")]
 
 
-def front_metadata(doc, stem):
+def _display_title(text):
+    if not (text.isupper() or text.islower()):
+        return text
+    small = set("a an and as at by for from in of on or the to with".split())
+    acronyms = {"AI", "DNA", "RNA", "US", "UK", "USA", "ADHD", "ASD", "PDF", "COVID-19"}
+    words = text.split()
+    return " ".join(w if w in acronyms else w.lower() if i and w.lower() in small
+                    else re.sub(r"(?<=[a-z])([’'])S\b", r"\1s", w.title())
+                    for i, w in enumerate(words))
+
+
+def _other_books(text):
+    return bool(re.match(r"^(?:also (?:available |written )?by|other (?:books|works|titles) by|"
+                         r"more (?:books )?by|also from|praise for|of related interest)\b",
+                         " ".join(text.replace("\xad", "").split()), re.I))
+
+
+def _title_page(doc, stem, cfg):
+    """Rank short opening pages by title agreement and adjacent byline."""
+    keys = {heading_key(stem), heading_key((doc.metadata or {}).get("title") or "")}
+    candidates = []
+    for i in range(min(10, len(doc))):
+        rows = [r for r in page_lines(doc[i], cfg) if any(c.isalpha() for c in r["text"])]
+        if not 1 <= len(rows) <= 14:
+            continue
+        texts = [" ".join(unicodedata.normalize("NFKC", r["text"]).replace("\xad", "").split())
+                 for r in rows]
+        if _other_books(texts[0]):
+            continue
+        if heading_key(texts[0]) in {"contents", "tableofcontents", "praise", "copyright", "dedication"}:
+            continue
+        largest = max(r["size"] for r in rows)
+        for end in range(1, min(6, len(rows)) + 1):
+            if rows[end-1]["size"] < largest * .44:
+                break
+            title = " ".join(texts[:end])
+            key = heading_key(title)
+            if not 5 <= len(key) <= 145 or len(title.split()) > 24:
+                continue
+            rest = texts[end:]
+            name = None
+            explicit = bool(rest and re.match(r"^by\b", rest[0], re.I))
+            pos = end + int(bool(rest and rest[0].lower() == "by"))
+            if pos < len(rows):
+                line = re.sub(r"^by\s+", "", texts[pos], flags=re.I)
+                if (re.fullmatch(r"[A-ZÀ-Þ][\w.’'-]*(?: (?:[A-ZÀ-Þ][\w.’'-]*|van|von|de|del|da)){1,5}", line)
+                        and not re.search(r"\b(press|publishing|publishers?|books|university|edition|series|"
+                                          r"london|york|copyright|institute|and|foreword|introduction)\b", line, re.I)
+                        and (explicit or rows[pos]["size"] >= max(10, largest*.25))):
+                    name = line.title() if line.isupper() else line
+            exact = key in keys or bool(name and key + heading_key(name) in keys)
+            prominent = rows[0]["size"] == largest and largest >= 16
+            if not exact and not (prominent and name and (explicit or len(rows) <= 6)
+                                  and all(r["size"] >= largest*.8 for r in rows[:end])
+                                  and rows[pos]["size"] < largest*.9 and len(title.split()) >= 2):
+                continue
+            if not exact and (len(rows)>pos+1 and rows[pos+1]["size"] >= rows[pos]["size"]):
+                continue
+            if end > 1 and rows[end-1]["size"] < largest*.8 and exact and not texts[end-2].endswith(("?", "!", "—")):
+                title = " ".join(texts[:end-1]).rstrip(":") + ": " + _display_title(texts[end-1])
+            score = (exact, bool(name), len(key) if exact else -end, largest)
+            candidates.append((score, _display_title(title), name))
+    return max(candidates, key=lambda c: c[0])[1:] if candidates else (None, None)
+
+
+
+def front_metadata(doc, stem, cfg=None):
     """Accept an English title prefix or author only with independent evidence."""
     front = [unicodedata.normalize("NFKC", p.get_text()) for p in (doc[i] for i in range(min(len(doc), 10)))]
     title, author = None, None
     for page in front:
         lines = [line.strip() for line in page.splitlines() if line.strip()]
+        if lines and _other_books(lines[0]):
+            continue
         if len(lines) == 1 and 10 <= len(lines[0]) <= 120 and len(lines[0].split()) >= 3:
             if (sum(len(word) > 1 for word in lines[0].split()) >= 2
                     and heading_key(stem).startswith(heading_key(lines[0]))):
@@ -1993,7 +2095,8 @@ def front_metadata(doc, stem):
                     and any(heading_key(short) == heading_key(other) for page in front for other in page.splitlines())):
                 title = short.title()
                 break
-    return title, author
+    printed, byline = _title_page(doc, stem, cfg or {})
+    return printed or title, byline or author
 
 
 def spelled_chapters(doc, cfg, pages):
@@ -2010,7 +2113,7 @@ def spelled_chapters(doc, cfg, pages):
         chapters[heading_key("Chapter " + roman)] = n, "Chapter " + roman
     labels = {heading_key(t): t for t in ("Contents", "Prologue", "Introduction", "Epilogue",
               "Afterword", "Acknowledgments", "Acknowledgements", "Notes", "Selected Bibliography",
-              "Bibliography", "Index", "Photographic Credits")}
+              "Bibliography", "References", "Subject Index", "Author Index", "Index", "Photographic Credits")}
     found, numbers, seen = [], [], set()
     part = False
     previous_number = 0
@@ -2028,6 +2131,8 @@ def spelled_chapters(doc, cfg, pages):
         chapter_key = heading_key(named[1]) if named else key
         if chapter_key in chapters or numeric:
             # Endnotes sometimes repeat individual chapter headings.
+            if n > len(doc)*.55 and seen.intersection({"references", "bibliography", "selectedbibliography"}):
+                continue
             if key in seen and seen.intersection({"notes", "bibliography", "selectedbibliography", "index"}):
                 continue
             number, title = (int(numeric[1]), first) if numeric else chapters[chapter_key]
@@ -2151,9 +2256,13 @@ def find_headings(doc, cfg, pages, warnings):
     divider_pages, repairs = set(), []
     infer_titles = False
     if "chapters" in cfg:
-        headings = [dict(c) for c in cfg["chapters"]]
+        headings = [{"level": 1, **c} for c in cfg["chapters"]]
     else:
-        bookmarks = doc.get_toc()
+        # Remove control padding from PDF bookmark labels.
+        bookmarks = [
+            [level, re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", title), page]
+            for level, title, page in doc.get_toc()
+        ]
         vertical_pages = cfg.get("_vertical_pages", set())
         if vertical_pages:
             # Only strip a printed page suffix when several bookmarks agree on the offset.
@@ -2241,6 +2350,7 @@ def find_headings(doc, cfg, pages, warnings):
         infer_titles = not headings
         # Printed contents can repeat every part title at display size.
         # Never add those as destinations when the outline has the real part.
+        reference_section = False
         bookmark_keys = {heading_key(h["title"]) for h in headings}
         for p in sorted(pages - divider_pages):
             if p in cfg.get("_duplicate_lines", {}):
@@ -2258,10 +2368,21 @@ def find_headings(doc, cfg, pages, warnings):
             ):
                 headings.append(dict(level=1, title="English abstract", page=p))
             body_size = Counter(round(l["size"], 1) for l in lines).most_common(1)
+            if english and not cfg.get("_two_column_document") and lines:
+                first = lines[0]
+                key = heading_key(first["text"])
+                if (key in {"references", "bibliography", "chapterreferences", "endnotes"}
+                        and first["size"] >= body_size[0][0]*1.2
+                        and p > len(doc)*.55):
+                    reference_section = True
+                    if not any(h["page"] == p for h in headings):
+                        headings.append(dict(page=p, title=first["text"].strip(), level=1))
             for i, line in enumerate(
                 lines if cfg.get("_two_column_document") else lines[:12]
             ):
                 text, level = line["text"], 1
+                if reference_section and ENGLISH_CHAPTER.match(text):
+                    continue
                 label = normalize(text).lower()
                 if cfg.get("_two_column_document") and label in ARTICLE_HEADINGS:
                     if any(heading_key(b) == heading_key(text) for _, b, _ in bookmarks):
@@ -2884,7 +3005,9 @@ def _write_pdf_epub(src, working, output, cfg):
         contents_pages = vertical.contents_pages(
             headings, vertical_pages, {n: page_lines(doc[n-1], cfg) for n in vertical_pages}, heading_key
         ) if vertical_pages and not cfg.get("chapters") and cfg.get("remove_watermark", True) and not cfg.get("keep_marks") else set()
-        vertical_toc_sections = []
+        linked_pages = set(cfg.get("_linked_contents", []))
+        contents_pages.update(linked_pages)
+        toc_sections = []
         for h in headings:
             headings_by_page[h["page"]].append(h)
         if mode == "auto":
@@ -3414,6 +3537,8 @@ def _write_pdf_epub(src, working, output, cfg):
                 else max(max(samples), page.rect.width * 0.7)
                 for side, samples in widths.items()
             }
+            if p in linked_pages:
+                events = [e for e in events if e[1] != "line"]
             ordered = join_note_rows(reading_order(events, gutter), note_ids, gutter,
                                      english, vocabulary, kept_hyphens)
             if upright:
@@ -3432,7 +3557,7 @@ def _write_pdf_epub(src, working, output, cfg):
                 if kind == "heading":
                     heading(value)
                     if p in contents_pages:
-                        vertical_toc_sections.append((current["body"], len(current["body"]), len(nav)))
+                        toc_sections.append((current["body"], len(current["body"]), len(nav)))
                     continue
                 # Create front matter only when a real content event arrives.
                 if current is None:
@@ -3596,11 +3721,21 @@ def _write_pdf_epub(src, working, output, cfg):
             credits = re.findall(r"(?m)^[ \t]*([\u3400-\u9fff]{2,4})[ \t]+著[ \t]*$", front)
             if len(credits) == 1 and title in front:
                 author = credits[0]
-        if english and start_page == 1 and (title == source_stem(src) or author == "Unknown"):
-            front_title, front_author = front_metadata(doc, source_stem(src))
-            if front_title and title == source_stem(src) and not cfg.get("title"):
-                title = front_title
-            if front_author and author == "Unknown" and not cfg.get("author"):
+        if english and start_page == 1 and not (cfg.get("title") and cfg.get("author")):
+            stem = source_stem(src)
+            front_title, front_author = front_metadata(doc, stem, cfg)
+            if front_title and not cfg.get("title"):
+                key = heading_key(front_title)
+                # A real PDF title may be identical to the source filename.
+                # Only a missing title permits an unrelated layout-only guess.
+                fallback = not pdf_title(doc.metadata.get("title"), "")
+                if ((fallback and title == stem) or title.lower() in {"untitled", "unknown"}
+                        or (key == heading_key(title) and (title.isupper() or title.islower() or " " not in title))
+                        or (key == heading_key(stem) and key != heading_key(title) and key.startswith(heading_key(title)))):
+                    title = front_title
+            if front_author and not cfg.get("author") and (
+                    author.casefold() in {"unknown", "anonymous", "admin", "user"}
+                    or (" " not in author and heading_key(author) == heading_key(front_author))):
                 author = front_author
         if not english:
             inferred = None
@@ -3648,11 +3783,13 @@ def _write_pdf_epub(src, working, output, cfg):
         return "<ol>" + "".join(
             f'<li><a href="{n["href"]}">{esc(n["title"])}</a>' + nav_list(n["children"]) + "</li>"
             for n in nodes) + "</ol>"
-    for body, at, first in reversed(vertical_toc_sections):
+    for body, at, first in reversed(toc_sections):
         links = "".join(f'<li><a href="{entry["href"]}">{esc(entry["title"])}</a></li>'
                         for entry in nav[first:])
         if links:
-            body.insert(at, "<ol>"+links+"</ol>")
+            pages_attr = " ".join(map(str, sorted(linked_pages)))
+            origin = f' data-source-pages="{pages_attr}"' if pages_attr else ""
+            body.insert(at, f"<ol{origin}>"+links+"</ol>")
     nav_body = f'<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc" id="toc"><h1>{contents}</h1>' + nav_list(roots) + "</nav>"
     manifest = '<item id="source-map" href="source-map.json" media-type="application/json"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="css" href="style.css" media-type="text/css"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
     manifest += (

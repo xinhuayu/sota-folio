@@ -298,6 +298,123 @@ _SUBSET_CODES = {
 }
 
 
+# Verified blank control codes and paragraph marks from embedded publisher fonts.
+_FONT_CODES = {
+    "78f37b6b32cd85e12761486b295eddd3af4d7bcb44776014ad3bc1b6c726354b": {8: " "},
+    "23e28dd03c088b3296f470720fc93e129249fd52255413f63ee528df7fe275b3": {8: " "},
+    "a47e776a0c34c445aa5f7b3808083efd35902b4a6a773ab697e336fe45c16840": {7: " ", 8: " "},
+    "f884154dfd8ec484c79c6ca25f817b3ee8ff16069b0e8eb34244f58518365daa": {7: " ", 8: " "},
+    "66738bc39c1a7a5aba51f4af50b21f873712ea665ea07e31ae4a5a5bae08517b": {7: " ", 8: " "},
+    "4ef2b164b1d8d6c32545c4aeb82341ce750e8d4f9df9830eab4341cc217a6701": {7: " "},
+    "f796d397a4f2c8863567fc17441716e96cd02b4fd7438af565f182251f005b1c": {7: " "},
+    "c649ebd9d49b8d3120d73a961f788fb97d0f9c2b3a8ae80e5eee2a02c134ba93": {31: "¶"},
+    "91ed9268ecc98514c49c9b18aa8630ad1eebcd045c398a8d6cdaaf71f0ac208f": {18: "¶"},
+    "7e451171262d8973a18fd124da325ffbc6acda010776b0640eabdad769540a29": {18: "¶"},
+}
+_TYPE3_GLYPHS = {
+    "70e92f14a5fece7cb1c264b412aeaccb81d20503151351a0f475ca41031b147f": "ft",
+    "95a82fdcdcdbac6184894c21329f37fa32b42c08f7518d07d0f9c10d4b00805a": "ft",
+    "805160888a98e4db05bbeb9ab65d96f0e526affe854337dd08d0b84a5a6be8d6": "h",
+}
+
+
+_LIGATURE_GLYPHS = {
+    "23e28dd03c088b3296f470720fc93e129249fd52255413f63ee528df7fe275b3": {
+        112: "ffi", 132: "ff", 133: "fl", 134: "fi", 135: "ft", 136: "ffl",
+    },
+    "78f37b6b32cd85e12761486b295eddd3af4d7bcb44776014ad3bc1b6c726354b": {
+        78: "fl", 79: "fi", 80: "ft", 81: "ff",
+    },
+    "cda47343aba60840b3f21f96ba7803f6fb1a1010d68c8d3b6a9b80cfcce11c39": {
+        65: "ft", 66: "fi",
+    },
+    "4724b1bbe08b83c9b225d94722bd4c5af4061854cc11badb5ce8d971d8a9d935": {
+        66: "fi",
+    },
+    "276b7dad526848cd9767b0696d6726b6ef9b4ecccb05e82d8af238a56dcc8cb2": {
+        112: "ffi", 132: "ff", 133: "fl", 134: "fi", 135: "ft", 136: "ffl",
+    },
+    "b6a5ce9de7249978be408583b306897e307ec851e95f92e53d261f41cad7a8da": {
+        78: "fl", 79: "fi", 80: "ft", 81: "ff",
+    },
+    "09410349261238359c2b6f1c7f8ce9dffb99c239e38bb0565c1248f26c0812d1": {
+        112: "ff", 141: "fi", 153: "ft", 156: "ffi", 165: "fl", 206: "ffl",
+    },
+    "db352cdbbca7596d6977a3881d728e3fe26e260b05051fea60afc8a8c6b261d6": {
+        82: "ffi", 86: "ff", 88: "ft", 89: "fi", 91: "fl",
+    },
+    "c0761e8719c6e16837ca9ecba43a2a8ff6d956bce33d096d93e7be3759547c97": {
+        63: "fi",
+    },
+}
+_LIGATURE_FAMILIES = frozenset({
+    "ArnoPro-Italic",
+    "ArnoPro-Regular",
+    "Minion3-Bold",
+    "Minion3-Italic",
+    "Minion3-Italic2",
+    "Minion3-Regular",
+    "Minion3-Regular2",
+    "Minion3-Semibold",
+    "MyriadPro-Regular",
+})
+
+def _ligature_positions(page):
+    """Decode only glyphs identified by the exact embedded font program."""
+    fonts = {}
+    for xref, _, _, name, *_ in page.get_fonts():
+        family = FONT_SUBSET_PREFIX.sub("", name)
+        if family not in _LIGATURE_FAMILIES:
+            continue
+        try:
+            data = page.parent.extract_font(xref)[3]
+        except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
+            continue
+        if data:
+            codes = _LIGATURE_GLYPHS.get(hashlib.sha256(data).hexdigest())
+            if codes:
+                fonts[family] = codes
+    if not fonts:
+        return {}
+    positions = {}
+    for span in page.get_texttrace():
+        codes = fonts.get(FONT_SUBSET_PREFIX.sub("", span["font"]), {})
+        for char, glyph, (x, y), _ in span["chars"]:
+            if glyph in codes:
+                positions[span["font"], round(x, 2), round(y, 2)] = codes[glyph]
+    return positions
+
+
+def _publisher_codes(page, font):
+    type3 = re.fullmatch(r"Type3 \((\d+) 0 R\)", font)
+    if type3:
+        xref = int(type3[1])
+        if xref not in {item[0] for item in page.get_fonts() if item[2] == "Type3"}:
+            return {}
+        kind, reference = page.parent.xref_get_key(xref, "ToUnicode")
+        if kind != "xref":
+            return {}
+        cmap = page.parent.xref_stream(int(reference.split()[0])).decode("latin1")
+        procs = page.parent.xref_get_key(xref, "CharProcs")[1]
+        codes = {}
+        for encoded, unicode in re.findall(r"<([0-9a-fA-F]+)>\s*<([eEfF][0-9a-fA-F]{3})>", cmap):
+            procedure = re.search(r"/g" + format(int(encoded, 16), "X") + r"\s+(\d+) 0 R", procs)
+            if procedure:
+                data = page.parent.xref_stream(int(procedure[1]))
+                replacement = _TYPE3_GLYPHS.get(hashlib.sha256(data).hexdigest())
+                if replacement:
+                    codes[int(unicode, 16)] = replacement
+        return codes
+    codes = {}
+    for xref, _, _, name, *_ in page.get_fonts():
+        if FONT_SUBSET_PREFIX.sub("", name) != font:
+            continue
+        data = page.parent.extract_font(xref)[3]
+        if data:
+            codes.update(_FONT_CODES.get(hashlib.sha256(data).hexdigest(), {}))
+    return codes
+
+
 def _subset_codes(page, font):
     matches = [xref for xref, _, kind, name, _, enc, *_ in page.get_fonts()
                if kind == "Type0" and enc == "Identity-H"
@@ -382,15 +499,29 @@ PRINT_LETTERS = str.maketrans(dict(zip("ﬀﬁﬂﬃﬄﬅﬆ", ("ff", "fi", "fl
 
 def pdf_lines(page, clip=None, *, split_initial=False):
     subsets = {}
+    ligatures = _ligature_positions(page)
     blocks = page.get_text(
-        "dict", clip=clip, flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+        "rawdict" if ligatures else "dict", clip=clip,
+        flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
     )["blocks"]
     for block in blocks:
         if block["type"] != 0:
             continue
         for line in block["lines"]:
-            spans = [dict(span, text=span["text"].translate(PRINT_LETTERS))
-                     if re.search("[ﬀ-ﬆ]", span["text"]) else span for span in line["spans"]]
+            spans = []
+            ligature_repairs = 0
+            for span in line["spans"]:
+                if ligatures:
+                    parts = []
+                    for char in span["chars"]:
+                        x, y = char["origin"]
+                        replacement = ligatures.get((span["font"], round(x, 2), round(y, 2)), char["c"])
+                        parts.append(replacement)
+                        ligature_repairs += replacement != char["c"]
+                    span = dict(span, text="".join(parts))
+                if re.search("[ﬀ-ﬆ]", span["text"]):
+                    span = dict(span, text=span["text"].translate(PRINT_LETTERS))
+                spans.append(span)
             x, y, right, bottom = line["bbox"]
             # Some PDFs put the decorative initial and heading in one line,
             # with an artificial space. Give both runs their actual geometry.
@@ -408,7 +539,25 @@ def pdf_lines(page, clip=None, *, split_initial=False):
                     for span in spans[1:]:
                         bounds.include_rect(span["bbox"])
                     x, y, right, bottom = bounds
+            publisher_repairs = 0
+            repaired_spans = []
+            for span in spans:
+                if re.search(r"[\x01-\x08\x0b\x0c\x0e-\x1f\ue000-\uf8ff]", span["text"]):
+                    font = span.get("font", "")
+                    cache_key = ("publisher", font)
+                    if cache_key not in subsets:
+                        try:
+                            subsets[cache_key] = _publisher_codes(page, font)
+                        except (RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
+                            subsets[cache_key] = {}
+                    codes = subsets[cache_key]
+                    publisher_repairs += sum(ord(c) in codes for c in span["text"])
+                    if codes:
+                        span = dict(span, text=span["text"].translate(codes))
+                repaired_spans.append(span)
+            spans = repaired_spans
             text, replacements, font_repairs = _span_text(spans, page, subsets)
+            font_repairs += publisher_repairs + ligature_repairs
             if abs(line.get("dir", (1, 0))[1]) < .01:
                 text = _with_marks(text, spans)
             size = max((s["size"] for s in spans), default=12)

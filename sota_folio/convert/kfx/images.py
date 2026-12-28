@@ -10,11 +10,12 @@ from typing import NamedTuple
 import re
 import struct
 import tempfile
+import warnings
 import zlib
 
 from PIL import Image, ImageChops, ImageStat, JpegImagePlugin
 
-from sota_folio.images import JPEG, PNG, VISUAL_METADATA, optimize_image
+from sota_folio.images import JPEG, PNG, VISUAL_METADATA, optimize_image, standard_jpeg
 from sota_folio.files import staged_book
 
 
@@ -120,7 +121,7 @@ def _high_quality_jpeg(data):
         sampling = JpegImagePlugin.get_sampling(source)
         with BytesIO() as stream:
             source.save(stream, "JPEG", quality=92, subsampling=sampling, optimize=True,
-                        progressive=bool(source.info.get("progressive")), **options)
+                        progressive=False, **options)
             candidate = stream.getvalue()
         if len(candidate) >= len(data) * .86:
             return data
@@ -155,7 +156,10 @@ def _grayscale_image(data):
         rgb = source.convert("RGB")
         red, green, blue = rgb.split()
         low = ImageChops.darker(red, ImageChops.darker(green, blue))
-        mono = Image.blend(rgb.convert("L"), low, .34)
+        mono = rgb.convert("L")
+        # Colored paper, posters and paintings would lose contrast.
+        if sum(low.histogram()[235:]) >= low.width * low.height * .4:
+            mono = Image.blend(mono, low, .34)
         if "A" in source.getbands() or "transparency" in source.info:
             mono.putalpha(source.convert("RGBA").getchannel("A"))
         options = {"optimize": True}
@@ -163,7 +167,13 @@ def _grayscale_image(data):
             orientation = Image.Exif()
             orientation[274] = source.getexif()[274]
             options["exif"] = orientation.tobytes()
-        for quality in (94 if max(source.size) < 500 else 91, 96):
+        qualities = [94 if max(source.size) < 500 else 91, 96]
+        if source.format == "JPEG":
+            from .resize import matched_quality
+            matched = matched_quality(source.quantization)
+            if matched < qualities[0]:
+                qualities.insert(0, matched)
+        for quality in qualities:
             if source.format == "JPEG":
                 options["quality"] = quality
             stream = BytesIO()
@@ -227,7 +237,14 @@ def _gray_artwork_edits(data, fields, cover):
             continue
         try:
             with Image.open(BytesIO(original)) as im:
-                if im.mode in {"L", "LA", "1"} or im.width*im.height > 16_000_000:
+                if im.width*im.height > 16_000_000:
+                    continue
+                if im.mode in {"L", "LA", "1"}:
+                    # Gray artwork can still be stored close to lossless.
+                    if im.mode == "L" and im.format == "JPEG":
+                        compact = _high_quality_jpeg(original)
+                        if len(compact) < len(original):
+                            changes[i] = UNENCRYPTED_ENTITY + compact
                     continue
                 if im.mode in {"RGB", "P"}:
                     r, g, b = im.convert("RGB").split()
@@ -260,21 +277,136 @@ def _gray_artwork_edits(data, fields, cover):
     return changes
 
 
-def _optimize(data, high_quality, grayscale=False, *, ink_cover=None, gray_cover=None):
+def _fit_edits(data, fields, cover, grayscale=False):
+    """Shrink pictures larger than the Kindle screen, with their recorded dimensions."""
+    from .resize import fit_picture, read_record, resized_record
+
+    prefix = len(UNENCRYPTED_ENTITY)
+    changes = {}
+    for index, image in enumerate(checked(fields)):
+        if not index or image.kind != RAW_MEDIA or fields[index - 1].kind != 164:
+            continue
+        record = fields[index - 1]
+        body = data[record.start+prefix:record.start+record.length]
+        found = read_record(bytes(body))
+        if found is None or found[0] == (cover or "e0"):
+            continue
+        try:
+            with warnings.catch_warnings():
+                # Dimensions are checked against MAX_PIXELS before decoding.
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                fitted = fit_picture(bytes(data[image.start+prefix:image.start+image.length]))
+            if fitted and grayscale:
+                fitted = min(fitted[0], _grayscale_image(fitted[0]), key=len), fitted[1]
+        except (OSError, ValueError, zlib.error, Image.DecompressionBombError) as error:
+            if getattr(error, "winerror", None) is not None:
+                raise
+            continue
+        descriptor = resized_record(bytes(body), fitted[1]) if fitted else None
+        if descriptor:
+            changes[index - 1] = UNENCRYPTED_ENTITY + descriptor
+            changes[index] = UNENCRYPTED_ENTITY + fitted[0]
+    return changes
+
+
+def _standard_edits(data, fields, cover, grayscale=False):
+    """Make every JPEG quick to decode. Brightness and dimensions stay the same."""
+    prefix = len(UNENCRYPTED_ENTITY)
+    changes = {}
+    for index, image in enumerate(checked(fields)):
+        if image.kind != RAW_MEDIA:
+            continue
+        original = bytes(data[image.start+prefix:image.start+image.length])
+        resource = re.search(rb"resource/(e[0-9a-fA-F]+)", bytes(data[fields[index-1].start:fields[index-1].start
+                             + fields[index-1].length])) if index and fields[index-1].kind == 164 else None
+        # Without a readable record the picture could be the cover, so its color stays.
+        gray = grayscale and resource is not None and resource[1].decode() != (cover or "e0")
+        try:
+            result = standard_jpeg(original, grayscale=gray)
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            if getattr(error, "winerror", None) is not None:
+                raise
+            continue
+        if result != original:
+            changes[index] = UNENCRYPTED_ENTITY + result
+    return changes
+
+
+def _compact_image(data):
+    """Accept only smaller representations that render identically."""
+    import oxipng
+    from sota_folio.images import _jpeg_candidate
+
+    try:
+        with Image.open(BytesIO(data)) as src:
+            if (src.width * src.height > 16_000_000 or getattr(src, "is_animated", False)
+                    or src.mode not in ("1", "L", "LA", "P", "RGB", "RGBA")
+                    or (src.format == "PNG" and data[24] == 16)):
+                return data
+            best = optimize_image(data)
+            if data.startswith(PNG):
+                alt = oxipng.optimize_from_memory(
+                    best, level=4, color_type_reduction=False, bit_depth_reduction=False,
+                    deflate=oxipng.Deflaters.zopfli(4))
+            else:
+                alt = _jpeg_candidate(best, False, True)
+            for candidate in sorted((best, alt), key=len):
+                if len(candidate) >= len(data):
+                    continue
+                with Image.open(BytesIO(candidate)) as im:
+                    if (im.format == src.format and im.size == src.size
+                            and all(im.info.get(k) == src.info.get(k) for k in VISUAL_METADATA)
+                            and im.convert("RGBA").tobytes() == src.convert("RGBA").tobytes()):
+                        return candidate
+    except (oxipng.PngError, OSError, ValueError, SyntaxError, zlib.error, Image.DecompressionBombError) as error:
+        if getattr(error, "winerror", None) is not None:
+            raise
+    return data
+
+
+def _compact_edits(data, fields):
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import islice
+
+    prefix = len(UNENCRYPTED_ENTITY)
+    items = ((i, data[e.start + prefix:e.start + e.length])
+             for i, e in enumerate(checked(fields))
+             if e.kind == RAW_MEDIA and e.length >= prefix + 8192
+             and data.startswith((JPEG, PNG), e.start + prefix))
+    changes = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        while batch := list(islice(items, 4)):
+            results = pool.map(_compact_image, (blob for _, blob in batch))
+            for (i, original), result in checked(zip(batch, results)):
+                if len(result) < len(original):
+                    changes[i] = UNENCRYPTED_ENTITY + result
+    return changes
+
+
+def _optimize(data, high_quality, grayscale=False, *, ink_cover=None, gray_cover=None, fit_cover=None, fit_gray=False, standard_cover=None, extra_lossless=False):
     header, checksum, fields = _container(data)
     view = memoryview(data)
     output = bytearray(data[:header])
     edited = _ink_edits(data, fields, ink_cover) if ink_cover is not None else {}
     counts = Counter()
+    if extra_lossless:
+        edited = _compact_edits(data, fields)
+        counts["extra_lossless_images"] = len(edited)
     if ink_cover is not None:
         counts["ink_images"] = len(edited) // 2
     if gray_cover is not None:
         edited = _gray_artwork_edits(data, fields, gray_cover)
         counts["grayscale_images"] = sum(fields[i].kind == RAW_MEDIA for i in edited)
+    if fit_cover is not None:
+        edited = _fit_edits(data, fields, fit_cover, fit_gray)
+        counts["resized_images"] = len(edited) // 2
+    if standard_cover is not None:
+        edited = _standard_edits(data, fields, standard_cover, fit_gray)
+        counts["standard_jpegs"] = len(edited)
     for index, entity in enumerate(checked(fields)):
         body = view[entity.start:entity.start + entity.length]
         prefix = len(UNENCRYPTED_ENTITY)
-        if ink_cover is not None or gray_cover is not None:
+        if ink_cover is not None or gray_cover is not None or fit_cover is not None or standard_cover is not None or extra_lossless:
             body = edited.get(index, body)
         elif entity.kind == RAW_MEDIA and grayscale:
             original = bytes(body[prefix:])
@@ -329,7 +461,7 @@ def _optimize(data, high_quality, grayscale=False, *, ink_cover=None, gray_cover
     return output, counts
 
 
-def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False, adaptive_ink=False, keep_color_cover=False):
+def compress_kfx_images(source, destination, *, high_quality=False, grayscale=False, adaptive_ink=False, keep_color_cover=False, fit_screen=False, standard_jpegs=False, extra_lossless=False):
     """Save a verified smaller copy while retaining the original file."""
     source, destination = Path(source), Path(destination)
     if source.suffix.lower() != ".kfx" or destination.suffix.lower() != ".kfx":
@@ -342,15 +474,30 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
     try:
         cover = None
         artwork = grayscale and keep_color_cover
-        if adaptive_ink or artwork:
+        if adaptive_ink or artwork or fit_screen or standard_jpegs or extra_lossless:
             from .writer import inspect_kfx
-            if (adaptive_ink and grayscale) or high_quality:
+            if (adaptive_ink and grayscale) or (high_quality and (adaptive_ink or artwork)):
                 raise ValueError("Choose one KFX image mode.")
             _container(original)
             before = inspect_kfx(source.resolve())
             cover = before["metadata"].get("cover_image") or ""
-        data, counts = _optimize(original, high_quality, grayscale, ink_cover=cover if adaptive_ink else None,
+        if extra_lossless and not (high_quality or grayscale or adaptive_ink or fit_screen):
+            data, counts = original, Counter()
+        else:
+            data, counts = _optimize(original, high_quality, grayscale, ink_cover=cover if adaptive_ink else None,
                                  gray_cover=cover if artwork else None)
+        if fit_screen:
+            # Compress first at the original size, then fit what is still too large.
+            data, resized = _optimize(bytes(data), False, fit_cover=cover, fit_gray=grayscale)
+            counts.update(resized)
+        if extra_lossless:
+            prior = len(data)
+            data, extra = _optimize(bytes(data), False, extra_lossless=True)
+            counts.update(extra)
+            report["extra_lossless_bytes"] = prior - len(data)
+        elif standard_jpegs:
+            data, faster = _optimize(bytes(data), False, standard_cover=cover, fit_gray=grayscale)
+            counts.update(faster)
     except UnsupportedKfx as error:
         report["skipped"] = str(error)
         return report
@@ -358,11 +505,16 @@ def compress_kfx_images(source, destination, *, high_quality=False, grayscale=Fa
         report["grayscale_images"] = counts["grayscale_images"]
         if counts["unchanged_images"]:
             report["warnings"].append(f"{counts['unchanged_images']} media records retained unchanged, including already grayscale or unsupported images.")
-    if len(data) >= len(original):
+    if fit_screen:
+        report["resized_images"] = counts["resized_images"]
+    if standard_jpegs and not extra_lossless:
+        report["standard_jpegs"] = counts["standard_jpegs"]
+    # Standard JPEGs open faster even where the file grows by a few percent.
+    if len(data) >= len(original) and not counts["standard_jpegs"]:
         report["skipped"] = "No smaller copy passed the image checks."
         return report
     report.update(counts, output_bytes=len(data))
-    if adaptive_ink or artwork:
+    if adaptive_ink or artwork or fit_screen or standard_jpegs or extra_lossless:
         # Boko determines the input format by extension. The atomic staging
         # path ends in .tmp, so validate the same bytes under a KFX filename.
         with tempfile.TemporaryDirectory() as folder:

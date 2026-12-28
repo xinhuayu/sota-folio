@@ -2,7 +2,7 @@
 
 import struct
 
-from sota_folio.images import JPEG, PNG, optimize_image
+from sota_folio.images import JPEG, PNG, optimize_image, standard_jpeg
 from sota_folio.files import staged_book
 
 PALM_HEADER_SIZE = 78
@@ -39,7 +39,14 @@ def _read_record_table(book, file_size):
     return bytearray(header + table + gap), offsets + [file_size], first_resource
 
 
-def compress_azw3_images(source, destination):
+def _cover_records(info, first_resource):
+    """Records that keep their color: the cover and its thumbnail."""
+    from sota_folio.convert.azw3.jpeg import _exth_integer_offset
+    offsets = (_exth_integer_offset(info, code) for code in (201, 202))
+    return {first_resource + struct.unpack_from(">I", info, offset)[0] for offset in offsets if offset is not None}
+
+
+def compress_azw3_images(source, destination, *, standard_jpegs=False, grayscale_jpegs=False):
     """Save a new book and report exact bytes saved. Never replace an existing file."""
     if source.suffix.lower() != ".azw3" or destination.suffix.lower() != ".azw3":
         raise ValueError("Choose an AZW3 book and an AZW3 output filename.")
@@ -47,7 +54,8 @@ def compress_azw3_images(source, destination):
         raise ValueError("Choose a different output filename to preserve the original.")
 
     warnings = []
-    optimized = 0
+    optimized = standard = 0
+    covers = set()
     with source.open("rb") as original:
         original_size = original.seek(0, 2)
         original.seek(0)
@@ -60,11 +68,19 @@ def compress_azw3_images(source, destination):
                     data = original.read(end - start)
                     if len(data) != end - start:
                         raise ValueError("The source AZW3 changed during compression.")
+                    if index == 0:
+                        covers = _cover_records(data, first_resource)
                     if index >= first_resource and data.startswith((JPEG, PNG)):
                         new_data = optimize_image(data)
                         if len(new_data) < len(data):
                             data = new_data
                             optimized += 1
+                        if standard_jpegs:
+                            # Quick to decode, with the same brightness and dimensions.
+                            new_data = standard_jpeg(data, grayscale=grayscale_jpegs and index not in covers)
+                            if new_data != data:
+                                data = new_data
+                                standard += 1
                     table_offset = PALM_HEADER_SIZE + index * RECORD_ENTRY_SIZE
                     struct.pack_into(">I", header, table_offset, output.tell())
                     output.write(data)
@@ -77,5 +93,6 @@ def compress_azw3_images(source, destination):
         "output_bytes": output_size,
         "original_bytes": original_size,
         "optimized_images": optimized,
+        **({"standard_jpegs": standard} if standard_jpegs else {}),
         "warnings": warnings,
     }

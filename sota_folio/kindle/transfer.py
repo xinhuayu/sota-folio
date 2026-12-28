@@ -121,13 +121,15 @@ def _hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def replace_in_folder(source, target, backup_folder):
+def replace_in_folder(source, target, backup_folder, previous=None):
     """Verify a permanent computer backup before an atomic same-name replacement."""
     source, target = Path(source), Path(target)
     backup_root = Path(backup_folder).expanduser().resolve()
     if backup_root.is_relative_to(target.parent.resolve()):
         raise ValueError('Choose a computer backup folder outside the Kindle book folder.')
     original_hash, expected = _hash(target), _hash(source)
+    if previous is not None and original_hash != previous:
+        raise OSError("The Kindle file changed since the last transfer. Existing copy kept.")
     session = backup_root / (datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S') + '-' + uuid4().hex[:8])
     _io_path(session).mkdir(parents=True, exist_ok=False)
     backup = session / target.name
@@ -170,7 +172,7 @@ def replace_in_folder(source, target, backup_folder):
     return dict(kindle_copy=str(target), kindle_verified=True, kindle_replaced=True, kindle_backup=str(backup))
 
 
-def copy_to_folder(source, folder, *, replace_existing=False, backup_folder=None):
+def copy_to_folder(source, folder, *, replace_existing=False, backup_folder=None, previous=None):
     """Exclusive creation and byte verification; also supports mounted Kindles."""
     source, folder = Path(source), Path(folder)
     if not folder.is_dir():
@@ -186,7 +188,7 @@ def copy_to_folder(source, folder, *, replace_existing=False, backup_folder=None
         if replace_existing:
             if backup_folder is None:
                 raise ValueError('Choose a computer backup folder before replacing Kindle books.')
-            return replace_in_folder(source, target, backup_folder)
+            return replace_in_folder(source, target, backup_folder, previous)
         return {'kindle_skipped': 'A different book already uses this filename; the existing file was kept.'}
     output = _io_path(target).open('xb')
     try:
@@ -202,13 +204,13 @@ def copy_to_folder(source, folder, *, replace_existing=False, backup_folder=None
     return {'kindle_copy': str(target), 'kindle_verified': True}
 
 
-def _copy_mounted_book(source, folder, name, replace_existing, backup_folder):
+def _copy_mounted_book(source, folder, name, replace_existing, backup_folder, previous):
     if name is None:
-        return copy_to_folder(source, folder, replace_existing=replace_existing, backup_folder=backup_folder)
+        return copy_to_folder(source, folder, replace_existing=replace_existing, backup_folder=backup_folder, previous=previous)
     with tempfile.TemporaryDirectory(prefix='kindle-name-') as tmp:
         staged = Path(tmp) / book_filename(Path(name).stem, source.suffix.lower(), limit=folder_filename_limit(folder))
         shutil.copyfile(_io_path(source), _io_path(staged))
-        return copy_to_folder(staged, folder, replace_existing=replace_existing, backup_folder=backup_folder)
+        return copy_to_folder(staged, folder, replace_existing=replace_existing, backup_folder=backup_folder, previous=previous)
 
 
 def _copy_mounted_thumbnail(thumbnail, book, expected_book_hash, refresh_backup=None):
@@ -241,7 +243,11 @@ def _copy_mounted_thumbnail(thumbnail, book, expected_book_hash, refresh_backup=
     return 'added'
 
 
-def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_folder=None):
+def _same_drive(backup_folder, folder):
+    return os.name == 'nt' and Path(backup_folder).resolve().drive.casefold() == folder.resolve().drive.casefold()
+
+
+def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_folder=None, previous=None):
     source = Path(source).resolve()
     extension = source.suffix.lower()
     if extension not in KINDLE_FORMATS or not source.is_file():
@@ -269,12 +275,12 @@ def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_
 
         if current['kind'] == 'folder':
             folder = Path(current['path'])
-            if replace_existing and backup_folder and os.name == 'nt' and Path(backup_folder).resolve().drive.casefold() == folder.resolve().drive.casefold():
+            if replace_existing and backup_folder and _same_drive(backup_folder, folder):
                 raise ValueError('Choose a backup folder on your computer, outside the Kindle drive.')
             if extension == '.epub':
                 folder = folder.parent / 'EPUB Books'
                 folder.mkdir(exist_ok=True)
-            result = _copy_mounted_book(source, folder, name, replace_existing, backup_folder)
+            result = _copy_mounted_book(source, folder, name, replace_existing, backup_folder, previous)
             if thumbnail and result.get('kindle_verified'):
                 try:
                     result['kindle_thumbnail'] = _copy_mounted_thumbnail(
@@ -290,6 +296,8 @@ def copy_to_kindle(source, device, *, name=None, replace_existing=False, backup_
                 'backup_folder': str(Path(backup_folder).expanduser().resolve()) if backup_folder else None,
                 'name': book_filename(Path(name).stem if name else source.stem, extension, limit=240),
             }
+            if previous is not None:
+                request["previous_sha256"] = previous
             if thumbnail:
                 request.update(thumbnail=str(thumbnail), thumbnail_book_sha256=thumbnail_book_hash)
             result = _shell(request)

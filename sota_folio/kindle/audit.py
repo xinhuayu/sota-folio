@@ -202,12 +202,15 @@ def _epub(path, row, imported=False, output=None):
                     plan.blocked = True
                     row["images"].append(f"{name} · {exc}")
         plan.finish(row, z, output)
-        if row.get("format") == "AZW3":
+        if row.get("format") == "KFX":
+            from .kfx_repair import opening as check_opening
+            check_opening(row, docs, first, resolve)
+        if row.get("format") in ("AZW3", "KFX"):
             content = hashlib.sha256()
             art = links = nav = 0
             for tree in docs.values():
                 nav += len(tree.findall(".//{*}navPoint"))
-                art += len(tree.findall(".//{*}img")) + len(tree.findall(".//{*}image"))
+                art += len(tree.findall(".//{*}img")) + (0 if tree.tag.endswith("}svg") else len(tree.findall(".//{*}image")))
                 links += sum(not urlsplit(el.get("href")).scheme for el in tree.findall(".//{*}a[@href]"))
             for ref in spine:
                 tree = docs.get(items.get(ref.get("idref")))
@@ -354,10 +357,24 @@ def inspect(path, display, expected=None, error=None, savings=False, notify=lamb
                     from sota_folio.convert.mobi.reader import convert_mobi
                     convert_mobi(path, epub, remove_watermark=False, optimize_images=False)
                 _epub(epub, row, imported=True)
-                if ext == "azw3" and row.get("plan"):
+                if ext == "kfx":
+                    from .kfx_repair import identifiers, TITLE_PAGE, REUSE
+                    try:
+                        meta = identifiers(path)
+                    except (ValueError, RuntimeError, OSError):
+                        meta = {}
+                    row["kindle_id"] = meta.get("content_id")
+                    if not eligible or not meta:
+                        row["plan"] = ""
+                    elif row.get("opening_resource"):
+                        row["plan"] = (TITLE_PAGE if meta.get("cover_image") in
+                                       (None, Path(row["opening_resource"]).name) else REUSE)
+                    elif not meta.get("cover_image"):
+                        row["plan"] = ""
+                if ext == "azw3":
                     from .repair import identity
                     try:
-                        identity(path)
+                        row["kindle_id"] = identity(path)[0]["asin"]
                     except (Exception, SystemExit):
                         row["plan"] = ""
                 if eligible:
@@ -436,18 +453,20 @@ def category(row):
 def duplicates(rows):
     def key(text):
         return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())
-    hashes, titles = {}, {}
+    hashes, titles, identifiers = {}, {}, {}
     for row in rows:
         row.update(duplicate="", matches=[], finding=category(row))
         if row["size"] and row["sha256"]:
             hashes.setdefault(row["sha256"], []).append(row)
+        if row.get("kindle_id"):
+            identifiers.setdefault(row["kindle_id"].casefold(), []).append(row)
         # Some publishers append an endorsement to only one edition.
         title = re.sub(r"[（(【][^（(【]*(?:联袂推荐|重磅推荐|诚意推荐|联合推荐).*$",
                        "", row["title"], flags=re.S)
         title, author = key(title), key(row["author"])
         if title and author and author != "unknown":
             titles.setdefault((title, author), []).append(row)
-    for label, groups in (("Exact", hashes), ("Possible", titles)):
+    for label, groups in (("Exact", hashes), ("Same ID", identifiers), ("Possible", titles)):
         for group in groups.values():
             for row in group:
                 for other in group:

@@ -16,10 +16,69 @@ from sota_folio.convert.pipeline import convert_book
 from sota_folio.convert.kfx.images import compress_kfx_images
 
 
+def check_kfx_repair(base):
+    from Build.test_kindle_transfer import make_covered_kfx
+    from sota_folio.kindle import repair, kfx_repair as k
+    docs = base / "documents"
+    docs.mkdir()
+    cache = base / "system/thumbnails"
+    cache.mkdir(parents=True)
+    book = make_covered_kfx(base)
+    ids = k.identifiers(book)
+    exported = base / "export.epub"
+    rebuilt = base / "rebuilt.kfx"
+    k._run("convert", "-q", book, exported)
+    k._run("convert", "-q", exported, rebuilt)
+    k.restore_ids(rebuilt, ids)
+    assert ids == k.identifiers(rebuilt)
+    data = book.read_bytes()
+    entities = k._container(data)[2]
+    index, = [i for i, e in enumerate(entities) if e.kind == k.RAW_MEDIA]
+    desc = entities[index - 1]
+    raw = data[desc.start+len(k.PREFIX):desc.start+desc.length]
+    record = raw[:4]+k._sized(0xde, raw[6:raw.index(b"\x03\xa6")]+b"\x01\xa2\x8dimage/svg+xml")
+    missing = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200">'
+               b'<image href="missing.jpg"/></svg>')
+    damaged = k._rewrite(data, {index-1: record, index: missing})
+    target = docs / "Keep this name.kfx"
+    target.write_bytes(damaged)
+    thumb = cache / "thumbnail_{content_id}_{cde_content_type}_portrait.jpg".format(**ids)
+    thumb.write_bytes(b"stale")
+    device = dict(kind="folder", path=docs)
+    row = audit.inspect(target, target.name)
+    assert row["plan"] == k.TITLE_PAGE, row
+    other = dict(row, title="Other name", path="Other.kfx", sha256="different")
+    audit.duplicates([row, other])
+    assert row["duplicate"] == "Same ID" and not repair.eligible(row, device)
+    audit.duplicates([row])
+    usb_row = dict(row, path="documents/"+target.name)
+    def receive(device, work, progress):
+        assert device["audit_name"] == usb_row["path"]
+        source = work/"000000.kfx"
+        source.write_bytes(damaged)
+        yield usb_row["path"], source, len(damaged), None, 1, 1
+    def send(request):
+        assert request["name"] == target.name and request["replace_existing"]
+        assert request["previous_sha256"] == row["sha256"]
+        assert Path(request["thumbnail"]).name == thumb.name
+        assert k.identifiers(Path(request["source"])) == ids
+        assert request["thumbnail_book_sha256"] == repair.transfer._hash(Path(request["source"]))
+        return dict(kindle_verified=True, kindle_replaced=True, kindle_thumbnail="refreshed")
+    with patch.object(audit, "_usb", receive), patch.object(repair.transfer, "_shell", send):
+        assert repair.replace(usb_row, dict(kind="mtp", id="mock"), base / "backups")["severity"] == "Passed"
+    result = repair.replace(row, device, base / "backups")
+    assert result["severity"] == "Passed" and k.identifiers(target) == ids
+    assert list(docs.iterdir()) == [target] and list(cache.iterdir()) == [thumb]
+    assert next((base / "backups").rglob(target.name)).read_bytes() == damaged
+    with Image.open(thumb) as image:
+        image.verify()
+
+
 def main():
     with TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder):
         from sota_folio.app import App
         base = Path(folder)
+        check_kfx_repair(base)
         library = base / "books"
         library.mkdir()
         make_pdf(library / "pdf.pdf")

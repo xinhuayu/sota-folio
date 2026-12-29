@@ -68,7 +68,7 @@ class Plan:
     def finish(self, row, archive, output):
         row["minor_only"] = bool(self.minor and not self.blocked and not self.changes)
         if (self.blocked or not self.changes or row["issues"] or
-                row["format"] not in ("EPUB", "AZW3") or
+                row["format"] not in ("EPUB", "AZW3", "KFX") or
                 {"META-INF/encryption.xml", "META-INF/signatures.xml"} & self.names):
             return
         notes = sum(attr is None for _, _, attr, _ in self.changes)
@@ -118,6 +118,9 @@ def prepare(source, row, work):
     from sota_folio.convert.azw3.writer import convert_epub
     if transfer._hash(source) != row["sha256"]:
         raise ValueError("File changed since scan. Scan again.")
+    if row["format"] == "KFX":
+        from . import kfx_repair
+        return kfx_repair.prepare(source, row, work)
     epub = source
     fixed = work/"fixed.epub"
     thumb = None
@@ -157,7 +160,7 @@ def eligible(row, device):
         return False
     if device["kind"] == "folder":
         return True
-    return row["format"] == "AZW3" and row["path"] == "documents/"+Path(row["path"]).name
+    return row["format"] in ("AZW3", "KFX") and row["path"] == "documents/"+Path(row["path"]).name
 
 
 def replace(row, device, backups=BACKUPS):

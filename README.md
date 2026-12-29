@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.12
+# Sōta Folio 1.3.13
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,6 +12,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
+- **KFX repair in 1.3.13.** Restore broken opening covers and supported reading links in compatible standalone KFX books. The audit checks Kindle identifiers, skips duplicate matches and verifies the replacement and thumbnail.
 - **Kindle audit and repair.** Scan a library, separate reading problems from minor warnings, preview supported repairs and replace verified copies with backups. See [Kindle audit](#kindle-audit).
 - **Automatic reference repair.** During conversion, Sōta Folio reconnects broken bracketed citations when a numbered entry is unique in a recognized bibliography. It looks for moved images by filename and uses embedded cover art for broken cover pages. When an inline image is absent and has only a generic label, the app removes the broken placeholder and reports the missing file. Descriptive captions and alternative text are preserved. The original book stays unchanged.
 
@@ -154,9 +155,11 @@ Different books with matching names in one batch get distinct filenames. If an e
 
 **New in 1.3.12** · Filter by **Problems**, **Minor warnings**, **Needs checking** or **Repairable**. Broken reading links and missing figures are problems. Stale cover shortcuts and recognized sharing graphics are minor. Ambiguous markup needs checking. The scan and CSV export are read-only.
 
-Choose **Repair & replace…** to preview the selected candidates or, with no selection, all eligible books in view. Confirm once for the batch. The app can reconnect unique destinations, match numbered chapter headings and replace missing linked note icons with numbered text. It skips duplicate matches and unresolved artwork. KFX and protected titles remain read-only. USB repair supports eligible AZW3 files directly in documents. Folder repair supports AZW3 and EPUB. Rebuilding can affect layout and reading positions.
+Choose **Repair & replace…** to preview the selected candidates or, with no selection, all eligible books in view. Confirm once for the batch. The app can reconnect unique destinations, match numbered chapter headings and replace missing linked note icons with numbered text. It skips duplicate matches and unresolved artwork. USB repair supports eligible standalone KFX and AZW3 files directly in documents. Folder repair also supports EPUB. Protected books stay read-only.
 
-The app checks the rebuilt file before replacing the original under the same name. Verified originals are saved under **Documents / Sota Folio backups / Audit**. Kindle AZW3 repairs keep the book identifier and refresh the device thumbnail. Select **Repair results** for backups or thumbnail warnings. Rescan before another batch.
+For unencrypted KFX files from the bundled writer, the audit checks for shared Kindle content IDs and skips matches. It can restore a missing opening image in a single-image SVG from an embedded cover. When the original artwork is unavailable, the preview identifies a generated title and author cover. Repairs are checked for the original book ID, ASIN, content ID, asset ID and content type before transfer. Unresolved artwork inside the book still needs manual review. Rebuilding can affect layout and reading positions.
+
+The app checks the rebuilt file before replacing the original under the same name. Verified originals are saved under **Documents / Sota Folio backups / Audit**. Kindle KFX and AZW3 repairs keep the book identifier and refresh the device thumbnail. Select **Repair results** for backups or thumbnail warnings. Rescan before another batch.
 
 Choose **Scan Kindle** for a USB Kindle or **Scan folder** for a mounted documents folder or backup. The USB scan reads documents and EPUB Books into temporary local files. It skips hidden entries and .sdr companion folders. You can cancel and export the completed rows. Scanning never repairs, deletes or replaces a book.
 

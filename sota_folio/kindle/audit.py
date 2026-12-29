@@ -161,7 +161,12 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                     opening.add(resolve(first, element.get("src"))[0])
         from .repair import Plan
         plan = Plan(docs, ids, resolve, names)
-        from . import editorial
+        from . import editorial, impact
+        evidence = impact.Evidence(docs,[items.get(ref.get("idref")) for ref in spine],z)
+        row.update(impact=0,reasons=[],damaged_text=[])
+        if mended:
+            evidence.add(3,"Broken markup interrupts a resource")
+
         editorial.inspect(plan, [items.get(ref.get("idref")) for ref in spine], meta, row)
         mended.update(plan.edited)
         for name, tree in checked(docs.items()):
@@ -172,6 +177,8 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                     fallback.update(switch.findall("{*}case//{*}image"))
             for node in tree.iter():
                 tag = str(node.tag).split("}")[-1]
+                if tag in ("p","div","span","aside") and node.text and ("缺文" in node.text or "中断" in node.text or "[" in node.text) and impact.NOTICE.search(node.text):
+                    evidence.add(3,"Explicit missing passage notice · "+name)
                 if tag in ("link", "script"):
                     continue
                 for attr in ("src", "href", "{http://www.w3.org/1999/xlink}href"):
@@ -181,6 +188,7 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                     try:
                         target, anchor = resolve(name, value)
                     except ValueError:
+                        evidence.add(3,"Invalid link address")
                         plan.blocked = True
                         row["links"].append(f"{name} → {value}")
                         continue
@@ -188,6 +196,7 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                         if node in fallback:
                             continue
                         row["images"].append(f"{name} → {value}")
+                        evidence.images.append((name,node,value))
                         url = recovery.address(value)
                         if url:
                             plan.remote.setdefault(url, []).append((name, node, attr))
@@ -198,17 +207,35 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                     if tag in ("img", "image"):
                         images.add(target)
                     if target not in names and tag in ("img", "image"):
+                        minor = plan.minor
                         plan.image(name, node, target)
+                        if plan.minor>minor:
+                            evidence.add(1,"Sharing graphic")
+                        else:
+                            evidence.images.append((name,node,value))
                         missing.add(target)
                         row["images"].append(f"{name} → {value}")
                     elif target not in names or (anchor and target in ids and anchor not in ids[target]
                                                  and not anchor.startswith("epubcfi(")):
+                        minor, inactive = plan.minor, len(plan.inactive)
+                        secondary = plan.secondary
+                        plan.secondary = False
                         plan.link(name, node, target, anchor, attr)
+                        if plan.minor>minor:
+                            evidence.add(1,"Cover shortcut")
+                        elif plan.secondary:
+                            evidence.add(1,"Front matter or note return with readable text")
+                        elif len(plan.inactive)>inactive:
+                            evidence.add(2,"Missing note destination")
+                        else:
+                            evidence.shortcut(name,node,target,plan)
+                        plan.secondary |= secondary
                         row["links"].append(f"{name} → {value}")
         for name in checked(sorted(images)):
             if name not in names:
                 if name not in missing:
                     plan.blocked = True
+                    evidence.add(3 if name in evidence.order else 2,"Missing manifest image")
                     row["images"].append(name)
             elif name not in docs:
                 try:
@@ -216,11 +243,15 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                         image.load()
                 except Exception as exc:
                     plan.blocked = True
+                    evidence.add(3,"Unreadable embedded image")
                     row["images"].append(f"{name} · {exc}")
         plan.finish(row, z, output, mended, opf, package, allowed_hosts)
         if row.get("format") == "KFX" and not plan.remote and not row["editorial"]:
             from .kfx_repair import opening as check_opening
             check_opening(row, docs, first, resolve)
+            if row.get("opening_resource"):
+                evidence.images.clear()
+        evidence.finish(row)
         if row.get("format") in ("AZW3", "KFX"):
             content = hashlib.sha256()
             art = links = nav = 0
@@ -413,12 +444,18 @@ def inspect(path, display, expected=None, error=None, savings=False, notify=lamb
         row["issues"].append(str(exc) or type(exc).__name__)
         if not row["sha256"]:
             row["checks"] = "Read failed"
-    if row["issues"] or row["links"] or row["images"] or row.get("editorial") or row.get("cautions"):
+    if row["issues"] or row["links"] or row["images"] or row.get("editorial") or row.get("cautions") or row.get("impact"):
         row["status"] = "Review"
     row["severity"] = row["status"]
     if row["issues"]:
         row["plan"] = ""
-        row["severity"] = "Check" if all(i.startswith("Check markup") for i in row["issues"]) and not (row["links"] or row["images"]) else "Problem"
+        row["severity"] = "Check" if row.get("impact") != 3 and all(i.startswith("Check markup") for i in row["issues"]) and not (row["links"] or row["images"]) else "Problem"
+    elif row.get("impact"):
+        row["severity"] = {1:"Minor",2:"Check",3:"Problem"}[row["impact"]]
+        if row.get("damaged_text") or any(s.startswith("Explicit missing passage") for s in row["reasons"]):
+            row["plan"] = ""
+        if row["plan"] and row["impact"]<3:
+            row["optional"] = True
     elif row.get("optional") and row.get("plan"):
         row["severity"] = "Check"
     elif row.get("editorial") and row.get("plan"):
@@ -463,6 +500,8 @@ def category(row):
         return row["status"]
     if row["issues"]:
         return "File or markup"
+    if row.get("impact")==3 and not row["links"] and not row["images"]:
+        return "Missing or damaged text"
     if row.get("editorial") or row.get("cautions"):
         return "Text, notes or metadata"
     if row.get("minor_only") and not row["images"]:
@@ -507,7 +546,7 @@ def duplicates(rows):
 
 
 def export(path, rows):
-    fields = "path title author format size status severity plan optional hosts editorial cautions result finding checks sections duplicate saved links images issues matches sha256".split()
+    fields = "path title author format size status severity reasons plan optional hosts editorial cautions result finding checks sections duplicate saved links images issues matches sha256".split()
     def cell(value):
         if isinstance(value, list):
             value = "\n".join(value)

@@ -24,9 +24,10 @@ FILTERS = {
     "Minor warnings": lambda r: r["severity"] == "Minor",
     "Needs checking": lambda r: r["severity"] == "Check",
     "Repairable": lambda r: r.get("eligible"),
+    "Optional fixes": lambda r: r.get("eligible") and r.get("optional"),
     "Repair results": lambda r: r.get("result"),
-    "Review": lambda r: r["status"] == "Review",
-    "Text and notes": lambda r: r.get("editorial") or r.get("cautions"),
+    "Review": lambda r: r["severity"] in ("Problem","Check"),
+    "Text and notes": lambda r: r.get("editorial") or r.get("cautions") or audit.category(r) == "Missing or damaged text",
     "Broken links": lambda r: r["links"],
     "Reading links": lambda r: audit.category(r) == "Reading links",
     "Cover links": lambda r: audit.category(r) == "Cover links",
@@ -156,7 +157,7 @@ class AuditTab(ttk.Frame):
             self.save.state(["!disabled"])
         def count(level):
             return sum(r["severity"] == level for r in self.rows)
-        review = f"{count('Problem')} problems · {count('Minor')} minor · {count('Check')} to check · {sum(r['eligible'] for r in self.rows)} repairable"
+        review = f"{count('Problem')} reading problems · {count('Minor')} minor · {count('Check')} to check · {sum(r['eligible'] for r in self.rows)} repairable"
         limited = sum(bool(FILTERS["Limited checks"](r)) for r in self.rows)
         matches = sum(bool(r["duplicate"]) for r in self.rows)
         saved = [r["saved"] for r in self.rows if r["saved"] is not None]
@@ -202,6 +203,7 @@ class AuditTab(ttk.Frame):
             lines = [r["path"], " · ".join(filter(None, (r["title"], r["author"], audit.category(r)))), r["checks"]]
             if r.get("result"):
                 lines.insert(0, r["result"])
+            lines.extend(r.get("reasons", []))
             lines.extend(r.get("cautions", []))
             if not r.get("eligible"):
                 lines.extend(r.get("editorial", []))
@@ -212,7 +214,7 @@ class AuditTab(ttk.Frame):
             elif r.get("secondary_only"):
                 lines.append("Check a front-matter shortcut or return link beside readable note text.")
             elif r["severity"] == "Minor":
-                lines.append("Cover shortcut or sharing graphic. No automatic change.")
+                lines.append("Minor issue. No automatic change.")
             elif r["severity"] == "Problem":
                 lines.append("Manual review required. No verified automatic repair for this file or location.")
             if r["saved"] is not None:

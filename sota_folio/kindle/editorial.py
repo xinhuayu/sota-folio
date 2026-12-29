@@ -184,6 +184,8 @@ def inspect(plan, order, meta, row):
         history_all.append((name,paras))
     for name,paras in history_all:
         for p in paras:
+            if p.text and "�" in p.text and p.text.count("�") >= 3 and p.text.count("�")*20 >= len(p.text):
+                row.setdefault("damaged_text", []).append(name)
             if len(p) or not p.text or len(p.text)<16:
                 continue
             if "。。" in p.text:

@@ -155,6 +155,19 @@ def main():
         assert example('<a href="cover.xhtml">Cover</a>')["severity"] == "Minor"
         assert example('<a href="001_Cover.xhtml#cover">Cover</a>')["severity"] == "Minor"
         assert example('<a href="001_Cover.xhtml#cover">Table 2</a>')["severity"] == "Problem"
+        assert example('<p>【缺文说明】本电子版在此处中断。</p>')["severity"] == "Problem"
+        assert example('<p>正文</p><img src="unlabelled.png"/><p>后文</p>')["severity"] == "Check"
+        assert example('<img role="doc-cover" src="book.jpg"/>')["severity"] == "Minor"
+        assert example('<img src="a.png" width="36"/><p>下一节</p>')["severity"] == "Minor"
+        assert example('<p>表 3-1</p><img src="a.png" width="36"/>')["severity"] == "Problem"
+        assert example('<img src="cover.jpg"/><img src="diagram.jpg"/>')["severity"] == "Problem"
+        assert example('<a href="cover.xhtml">Cover</a><a href="gone.xhtml">Chapter 7</a>')["severity"] == "Problem"
+        assert example('<p>正文</p><img src="art.jpg" width="600"/><p>后文</p>')["severity"] == "Problem"
+        assert example('<p>前文���不可读的正文</p>')["severity"] == "Problem"
+        assert example('<p>【缺文说明】后文遗失。</p><a href="cover.xhtml">Cover</a>')["severity"] == "Problem"
+        assert example('<p>正文</p><img src="cover.jpg"/><p>Figure 2.1</p>')["severity"] == "Problem"
+        assert example('<p>第一节</p><img src="art.png"/><p>第二节</p>')["severity"] == "Check"
+        assert example('<p>【缺文说明】遗失</p>')["reasons"]
         dangling = example('<a id="fnref_2" href="#fn_2">[2]</a>')
         assert dangling["optional"] and dangling["plan"]
         assert not example('<a id="fnref_2" href="#chapter_2">[2]</a>')["plan"]
@@ -179,7 +192,7 @@ def main():
         assert not example('<p>这是一个普通的测试段落。。。其余文字应当保留。</p>')["plan"]
         assert not example('<p>这是一个普通的测试段落。□其余文字应当保留。</p>')["plan"]
         assert example('<a id="noteBack_1" href="XXXXXXXX">[1]</a><p id="note_1">Note</p>')["plan"]
-        assert example('<a id="annot" href="XXXXXXXX">1-1</a> A readable note follows.')["severity"] == "Check"
+        assert example('<a id="annot" href="XXXXXXXX">1-1</a> A readable note follows.')["severity"] == "Minor"
         from sota_folio.kindle import recovery
         from io import BytesIO
         url = "https://res.weread.qq.com/wrepub/CB_table.png"

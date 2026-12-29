@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.15
+# Sōta Folio 1.3.16
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,6 +12,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
+- **Kindle audit in 1.3.16.** Focus on problems that interrupt reading. The Review filter hides minor warnings, and the details and CSV show why each book was flagged.
 - **Text and notes in 1.3.15.** Review OCR errors, incorrect Chinese book credits and broken footnotes. Bulk repair skips optional changes unless you select those books.
 - **Kindle audit in 1.3.14.** Recover linked images and table panels with permission, repair split links, and distinguish cover shortcuts from missing notes.
 - **KFX repair in 1.3.13.** Restore broken opening covers and supported reading links in compatible standalone KFX books. The audit checks Kindle identifiers, skips duplicate matches and verifies the replacement and thumbnail.
@@ -154,6 +155,10 @@ Sending the same source path and format to the same Kindle reuses its verified f
 Different books with matching names in one batch get distinct filenames. If an existing book is unrecognized or has changed on the device, automatic replacement stops. Check the file before enabling the same-name override in Settings for this session. The override excludes automatically numbered collisions.
 
 ## Kindle audit
+
+**Problems** highlights unreadable files, broken reading links, explicit missing passages, heavily damaged text and likely missing figures or tables. **Needs checking** keeps ambiguous images and uncertain OCR separate. **Minor warnings** includes cover shortcuts, decorative graphics and isolated punctuation. **Review** excludes minor warnings. Select a row for the reasons behind its rating. CSV exports keep the original findings.
+
+The most serious finding determines the rating. Optional fixes require explicit selection. Scanning cannot prove a book is complete or recover a missing passage without a source.
 
 Use **Text and notes** to review possible OCR gaps, endnote numbering, citation destinations and Chinese catalog metadata. The audit compares the title page with a separate catalog entry before proposing changes to a title or replacing translator credits in the author field. A supported AZW3 header can be corrected while leaving unrelated image warnings for later.
 

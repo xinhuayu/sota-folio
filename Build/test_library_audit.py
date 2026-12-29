@@ -153,6 +153,43 @@ def main():
                     out.writestr(n, data)
             return audit.inspect(sample, sample.name)
         assert example('<a href="cover.xhtml">Cover</a>')["severity"] == "Minor"
+        assert example('<a href="001_Cover.xhtml#cover">Cover</a>')["severity"] == "Minor"
+        assert example('<a href="001_Cover.xhtml#cover">Table 2</a>')["severity"] == "Problem"
+        assert example('<a id="noteBack_1" href="XXXXXXXX">[1]</a>')["issues"]
+        assert example('<a id="noteBack_1" href="XXXXXXXX">[1]</a><p id="note_1">Note</p>')["plan"]
+        assert example('<a id="annot" href="XXXXXXXX">1-1</a> A readable note follows.')["severity"] == "Check"
+        from sota_folio.kindle import recovery
+        from io import BytesIO
+        url = "https://res.weread.qq.com/wrepub/CB_table.png"
+        for unsafe in (url+"?token=1", url+"/../a.png", url.replace("qq.com", "qq.com.invalid"),
+                       url.replace("res.weread.qq.com", "127.0.0.1")):
+            assert not recovery.address(unsafe)
+        broken = '<img src="https:/res.weread.qq.com/wrepub/CB_&lt;span style="x"/><a href="https://t.me/test">EPUB...</a>table.png"/&gt;'
+        with patch.object(recovery, "fetch") as fetch:
+            row = example(broken+f'<img src="{url}"/>')
+            assert row["hosts"] == ["res.weread.qq.com"] and row["plan"]
+            try:
+                repair.prepare(sample, row, base)
+                raise AssertionError("Missing permission")
+            except ValueError as exc:
+                assert "confirmation" in str(exc)
+            fetch.assert_not_called()
+            original = sample.read_bytes()
+            fetch.return_value = b"<html>Error</html>"
+            try:
+                repair.prepare(sample, row, base, row["hosts"])
+                raise AssertionError("Invalid download accepted")
+            except OSError:
+                assert sample.read_bytes() == original
+            fetch.reset_mock()
+            image = BytesIO()
+            Image.new("RGB", (80, 90)).save(image, "PNG")
+            fetch.return_value = image.getvalue()
+            fixed, _, after = repair.prepare(sample, row, base, row["hosts"])
+            fetch.assert_called_once_with(url)
+            assert after["severity"] == "Passed"
+            with ZipFile(fixed) as z:
+                assert z.read("a.xhtml").count(b"folio-recovered-0.png") == 2
         assert not example('<img src="figure.jpg"/>')["plan"]
         assert not example('<a href="old.xhtml#note1">1</a><img src="https://example.org/art"/>')["plan"]
         row = example('<a href="old.xhtml#note1">1</a><a href="#note1" type="noteref"><img src="note.png"/></a>')

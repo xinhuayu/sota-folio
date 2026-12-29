@@ -81,7 +81,7 @@ def _folder(root):
         yield path.relative_to(root).as_posix(), path, None, None, i, len(paths)
 
 
-def _epub(path, row, imported=False, output=None):
+def _epub(path, row, imported=False, output=None, allowed_hosts=()):
     with ZipFile(path) as z:
         if z.testzip():
             raise ValueError("Failed archive checksum.")
@@ -94,6 +94,8 @@ def _epub(path, row, imported=False, output=None):
         row["title"] = (meta.findtext("{*}title") or "").strip() or row["title"]
         row["author"] = ", ".join(n.text for n in meta.findall("{*}creator") if n.text)
         docs, ids, items = {}, {}, {}
+        from . import recovery
+        mended = set()
         images, missing = set(), set()
         def resolve(name, href):
             u = urlsplit(href)
@@ -119,7 +121,12 @@ def _epub(path, row, imported=False, output=None):
                 continue
             if media in ("application/xhtml+xml", "text/html", "application/x-dtbncx+xml", "image/svg+xml"):
                 stats = {}
-                tree = parse_book_xml(z.read(name), name, stats, html=media in ("application/xhtml+xml", "text/html"))
+                data = z.read(name)
+                clean = recovery.mend(data)
+                if data != clean:
+                    mended.add(name)
+                    row["links"].append(name+" → split markup")
+                tree = parse_book_xml(clean, name, stats, html=media in ("application/xhtml+xml", "text/html"))
                 if stats and not imported:
                     row["issues"].append("Check markup · " + name)
                 docs[name] = tree
@@ -175,8 +182,14 @@ def _epub(path, row, imported=False, output=None):
                         row["links"].append(f"{name} → {value}")
                         continue
                     if not target and tag in ("img", "image") and value.lower().startswith(("http:", "https:", "//")):
+                        if node in fallback:
+                            continue
                         row["images"].append(f"{name} → {value}")
-                        plan.blocked = True
+                        url = recovery.address(value)
+                        if url:
+                            plan.remote.setdefault(url, []).append((name, node, attr))
+                        else:
+                            plan.blocked = True
                     if not target or (node in fallback and target not in names):
                         continue
                     if tag in ("img", "image"):
@@ -201,8 +214,8 @@ def _epub(path, row, imported=False, output=None):
                 except Exception as exc:
                     plan.blocked = True
                     row["images"].append(f"{name} · {exc}")
-        plan.finish(row, z, output)
-        if row.get("format") == "KFX":
+        plan.finish(row, z, output, mended, opf, package, allowed_hosts)
+        if row.get("format") == "KFX" and not plan.remote:
             from .kfx_repair import opening as check_opening
             check_opening(row, docs, first, resolve)
         if row.get("format") in ("AZW3", "KFX"):
@@ -317,7 +330,7 @@ def inspect(path, display, expected=None, error=None, savings=False, notify=lamb
     ext = path.suffix.lower()[1:]
     row = dict(path=display, title=Path(display).stem, author="", format=ext.upper(), size=0,
                sha256="", sections=0, status="Passed", checks="File size and SHA-256",
-               links=[], images=[], issues=[], saved=None, duplicate="", plan="", result="")
+               links=[], images=[], issues=[], saved=None, duplicate="", hosts=[], plan="", result="")
     try:
         if error:
             raise OSError(error)
@@ -404,7 +417,7 @@ def inspect(path, display, expected=None, error=None, savings=False, notify=lamb
         row["plan"] = ""
         row["severity"] = "Check" if all(i.startswith("Check markup") for i in row["issues"]) and not (row["links"] or row["images"]) else "Problem"
     elif row["status"] == "Review":
-        row["severity"] = "Minor" if row.get("minor_only") else "Problem"
+        row["severity"] = "Check" if row.get("secondary_only") else "Minor" if row.get("minor_only") else "Problem"
     return row
 
 
@@ -429,7 +442,7 @@ def group_references(row):
     for text in row["images"]:
         if " → " in text:
             name, value = text.split(" → ", 1)
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(value)))
+            target = value if "://" in value else posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(value)))
         else:
             target = text
         counts.setdefault(target, []).append(text)
@@ -441,6 +454,8 @@ def category(row):
         return row["status"]
     if row["issues"]:
         return "File or markup"
+    if row.get("minor_only") and not row["images"]:
+        return "Cover links"
     if any("cover" not in link.split(" → ")[-1].lower() for link in row["links"]):
         return "Reading links"
     if row["images"]:
@@ -477,7 +492,7 @@ def duplicates(rows):
 
 
 def export(path, rows):
-    fields = "path title author format size status severity plan result finding checks sections duplicate saved links images issues matches sha256".split()
+    fields = "path title author format size status severity plan hosts result finding checks sections duplicate saved links images issues matches sha256".split()
     def cell(value):
         if isinstance(value, list):
             value = "\n".join(value)

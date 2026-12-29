@@ -203,6 +203,8 @@ class AuditTab(ttk.Frame):
                 lines.insert(0, r["result"])
             if r.get("eligible"):
                 lines.append(r["plan"])
+            elif r.get("secondary_only"):
+                lines.append("Check a front-matter shortcut or return link beside readable note text.")
             elif r["severity"] == "Minor":
                 lines.append("Cover shortcut or sharing graphic. No automatic change.")
             elif r["severity"] == "Problem":
@@ -224,6 +226,16 @@ class AuditTab(ttk.Frame):
         if not batch:
             messagebox.showinfo("Audit", "No eligible books selected. Try the Repairable filter.", parent=self)
             return
+        online = [r for r in batch.values() if r.get("hosts")]
+        hosts = sorted({host for r in online for host in r["hosts"]})
+        if online and not messagebox.askyesno("Download linked images?",
+                f"{len(online)} books need images or table panels from\n\n"+"\n".join(hosts)+
+                "\n\nThese sites will see your IP address and requested image paths, which may identify "
+                "the books. No book files are uploaded.\n\nChoose No to skip these books and keep offline repairs.",
+                parent=self, default="no"):
+            batch = {p:r for p,r in batch.items() if not r.get("hosts")}
+            if not batch:
+                return
         preview = "\n".join(f"{p.name} · {r['plan']}" for p, r in list(batch.items())[:9])
         if len(batch) > 9:
             preview += f"\n… and {len(batch)-9} more"
@@ -252,7 +264,12 @@ class AuditTab(ttk.Frame):
             warnings = sum(r["severity"] == "Check" for r in completed)
             self.summary.set(f"{len(completed)} of {len(batch)} replaced · {warnings} thumbnail warnings · "
                              "Select a result for details. Scan again before further repairs.")
-        self.app.start_job(list(batch), lambda item: repair.replace(batch[item], self.device),
+        def run(item):
+            row = batch[item]
+            if row.get("hosts"):
+                return repair.replace(row, self.device, allowed_hosts=set(hosts).intersection(row["hosts"]))
+            return repair.replace(row, self.device)
+        self.app.start_job(list(batch), run,
                            "Repairing", event, done)
 
     def export(self):

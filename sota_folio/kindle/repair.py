@@ -10,15 +10,18 @@ from zipfile import ZipFile
 
 from PIL import Image
 from sota_folio.cancellation import checkpoint
-from . import audit, transfer
+from . import audit, transfer, recovery
 
 
 class Plan:
     def __init__(self, docs, ids, resolve, names):
         self.docs, self.ids, self.resolve, self.names = docs, ids, resolve, names
         self.changes = []
+        self.remote = {}
+        self.missing_notes = set()
         self.blocked = False
         self.minor = 0
+        self.secondary = False
         self.parents = {}
         self.headings = {}
 
@@ -40,8 +43,23 @@ class Plan:
 
     def link(self, name, node, target, anchor, attr):
         if node.tag.split("}")[-1] == "a":
-            if re.fullmatch(r"(?:front[-_]?)?cover\d*(?:\.[a-z0-9]+)?", posixpath.basename(target), re.I):
+            text = "".join(node.itertext()).strip()
+            if (re.fullmatch(r"(?:[\w.-]+[-_])?(?:(?:front[-_]?|f)?cover(?:page)?\d*|cvi_r\d+)(?:\.x?html?)?",
+                             posixpath.basename(target), re.I)
+                    and re.fullmatch(r"(?:front\s*)?cover(?:\s*page)?|封面|", text, re.I)):
+
                 self.minor += 1
+                return
+            placeholder = re.fullmatch("X{8,}", posixpath.basename(target))
+            tail = (node.tail or "").strip()
+            if (placeholder and len(tail) >= 10 and
+                    ((node.get("id") == "annot" and re.fullmatch(r"\d+-\d+", text)) or
+                     (re.fullmatch(r"\(\d+\)", text) and re.match(r"(?:译者|编者|作者)注[：:]", tail)))):
+                self.secondary = True
+                return
+            if re.fullmatch(r"(?:[\w.-]+_)?(?:titlepage|copyright|about_the_publisher)\.x?html?",
+                            posixpath.basename(target), re.I):
+                self.secondary = True
                 return
             label = re.fullmatch(r"chapter\s+(\d+)", " ".join("".join(node.itertext()).split()), re.I)
             if (label and not anchor and target not in self.names and
@@ -57,6 +75,13 @@ class Plan:
                         href = quote(posixpath.relpath(dest, posixpath.dirname(name)))+"#"+quote(key)
                         self.changes.append((name, node, attr, href))
                         return
+            note = re.fullmatch(r"noteBack_(\d+)", node.get("id", ""))
+            if note and placeholder:
+                key = "note_"+note[1]
+                if key in self.ids[name] and text.strip("[]") == note[1]:
+                    self.changes.append((name, node, attr, "#"+key))
+                    return
+                self.missing_notes.add(name)
             if anchor and target not in self.names:
                 found = [p for p, keys in self.ids.items() if anchor in keys and self.docs[p].tag.endswith("html")]
                 if len(found) == 1:
@@ -65,18 +90,42 @@ class Plan:
                     return
         self.blocked = True
 
-    def finish(self, row, archive, output):
-        row["minor_only"] = bool(self.minor and not self.blocked and not self.changes)
-        if (self.blocked or not self.changes or row["issues"] or
+    def finish(self, row, archive, output, mended, opf, package, allowed_hosts):
+        row["issues"].extend("Missing note destinations · "+n for n in sorted(self.missing_notes))
+        row["hosts"] = sorted({recovery.urlsplit(url).hostname for url in self.remote})
+        pending = self.changes or mended or self.remote
+        if self.secondary:
+            row["secondary_only"] = not self.blocked and not pending
+            self.blocked = True
+        row["minor_only"] = bool(self.minor and not self.blocked and not pending)
+        if (self.blocked or len(self.remote) > 200 or not pending or row["issues"] or
                 row["format"] not in ("EPUB", "AZW3", "KFX") or
                 {"META-INF/encryption.xml", "META-INF/signatures.xml"} & self.names):
             return
         notes = sum(attr is None for _, _, attr, _ in self.changes)
-        row["plan"] = f"Restore {len(self.changes)-notes} links and {notes} linked note markers"
+        steps = []
+        if self.remote:
+            steps.append(f"Download and embed {len(self.remote)} images or table panels")
+        if mended:
+            steps.append(f"Repair split markup in {len(mended)} sections")
+        if self.changes:
+            steps.append(f"Restore {len(self.changes)-notes} links and {notes} linked note markers")
+        row["plan"] = " · ".join(steps)
         if output is None:
             return
         ET.register_namespace("", "http://www.w3.org/1999/xhtml")
-        changed = set()
+        changed = set(mended)
+        files = recovery.embed(self.remote, allowed_hosts, package, opf, self.names, changed)
+        row["recovered"] = list(files.values())
+        if row["format"] == "AZW3":
+            spine = package.find("{*}spine")
+            if (len(spine) > 1 and spine[0].get("linear") == "no" and
+                    any(it.get("id") == spine[0].get("idref") and it.get("href") == "Text/cover_page.xhtml"
+                        for it in package.findall("{*}manifest/{*}item"))):
+                spine.remove(spine[0])
+        if files or row["format"] == "AZW3":
+            changed.add(opf)
+            self.docs[opf] = package
         for heading, (dest, key) in self.headings.items():
             heading.set("id", key)
             changed.add(dest)
@@ -98,6 +147,8 @@ class Plan:
                 if info.filename in changed:
                     data = ET.tostring(self.docs[info.filename], encoding="utf-8", xml_declaration=True)
                 z.writestr(info, data)
+            for path, data in files.items():
+                z.writestr(path, data)
 
 
 def identity(path):
@@ -110,17 +161,19 @@ def identity(path):
     cde = meta.get("cdeType", [""])[0]
     if not re.fullmatch("[A-Za-z0-9_-]{1,100}", asin) or cde not in ("EBOK", "PDOC") or not meta.get("CoverOffset"):
         raise ValueError("No reliable Kindle identifier or embedded cover. Manual review needed.")
-    return dict(asin=asin, cde=cde), sec.loadSection(header.firstresource+int(meta["CoverOffset"][0]))
+    raw = sec.loadSection(0)
+    return dict(asin=asin, cde=cde, uid=int.from_bytes(raw[32:36], "big"),
+                locale=int.from_bytes(raw[92:96], "big"), creators=meta.get("Creator")), sec.loadSection(header.firstresource+int(meta["CoverOffset"][0]))
 
 
-def prepare(source, row, work):
+def prepare(source, row, work, allowed_hosts=()):
     from sota_folio.convert.mobi.reader import convert_mobi
     from sota_folio.convert.azw3.writer import convert_epub
     if transfer._hash(source) != row["sha256"]:
         raise ValueError("File changed since scan. Scan again.")
     if row["format"] == "KFX":
         from . import kfx_repair
-        return kfx_repair.prepare(source, row, work)
+        return kfx_repair.prepare(source, row, work, allowed_hosts)
     epub = source
     fixed = work/"fixed.epub"
     thumb = None
@@ -129,12 +182,15 @@ def prepare(source, row, work):
         epub = work/"original.epub"
         convert_mobi(source, epub, remove_watermark=False, optimize_images=False)
     preview = dict(row, issues=[], images=[], links=[], plan="")
-    audit._epub(epub, preview, imported=source != epub, output=fixed)
+    audit._epub(epub, preview, imported=source != epub, output=fixed, allowed_hosts=allowed_hosts)
     if not preview["plan"] or preview["plan"] != row["plan"]:
         raise ValueError("Repair plan changed. Scan again.")
     if source != epub:
         new = work/"fixed.azw3"
         convert_epub(fixed, new, optimize_images=False, kindle_identity=meta)
+        payload = new.read_bytes()
+        if any(data not in payload for data in preview["recovered"]):
+            raise ValueError("Recovered image missing after rebuild.")
         if identity(new) != (meta, cover):
             raise ValueError("Kindle identity or cover changed. Original kept.")
         thumb = work/"thumbnail_{asin}_{cde}_portrait.jpg".format(**meta)
@@ -163,7 +219,7 @@ def eligible(row, device):
     return row["format"] in ("AZW3", "KFX") and row["path"] == "documents/"+Path(row["path"]).name
 
 
-def replace(row, device, backups=BACKUPS):
+def replace(row, device, backups=BACKUPS, allowed_hosts=()):
     if not eligible(row, device):
         raise ValueError("No unambiguous repair available.")
     with tempfile.TemporaryDirectory(prefix="folio-repair-") as folder:
@@ -179,7 +235,7 @@ def replace(row, device, backups=BACKUPS):
             if len(entries) != 1 or entries[0][0] != row["path"] or entries[0][3]:
                 raise ValueError("Could not verify original on Kindle.")
             source = entries[0][1]
-        new, thumb, after = prepare(source, row, work)
+        new, thumb, after = prepare(source, row, work, allowed_hosts)
         checkpoint()
         if local:
             mounted = thumb and source.parent.name.lower() == "documents" and (source.parent.parent/"system").is_dir()

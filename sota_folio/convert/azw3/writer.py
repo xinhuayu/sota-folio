@@ -555,6 +555,7 @@ def write_kf8(dest, text, chunks, toc, flows, images, title, author, language, g
         layout["chunk_idx"], layout["skel_idx"], layout["fdst_idx"],
         layout["flis_idx"], layout["fcis_idx"], first_image=layout["first_image"],
         ncx_idx=layout["ncx_idx"], guide_idx=layout["guide_idx"], flow_count=len(flow_ends),
+        uid=(kindle_identity or {}).get("uid"), locale=(kindle_identity or {}).get("locale", 9),
         compression=compression, huff_idx=layout["huff_idx"], huff_count=len(huff_records),
     )
     records = [header, *text_records, *huff_records, *kf8._build_chunk_indx(chunks),

@@ -159,14 +159,14 @@ def _media(path):
                   for e in _container(data)[2] if e.kind == RAW_MEDIA)
 
 
-def prepare(source, row, work):
+def prepare(source, row, work, allowed_hosts=()):
     from . import audit
     original = identifiers(source)
     _container(source.read_bytes())
     epub, fixed, new = work/"original.epub", work/"fixed.epub", work/"fixed.kfx"
     _run("convert", "-q", source, epub)
     preview = dict(row, issues=[], images=[], links=[], plan="")
-    audit._epub(epub, preview, imported=True, output=fixed)
+    audit._epub(epub, preview, imported=True, output=fixed, allowed_hosts=allowed_hosts)
     if row["plan"] in (TITLE_PAGE, REUSE):
         preview["plan"] = row["plan"]
         restore_opening(source, epub, new, preview, original)
@@ -178,10 +178,18 @@ def prepare(source, row, work):
         if warnings:
             raise ValueError("Rebuilding would drop links. Original kept.")
         restore_ids(new, original)
-        if _media(source) != _media(new) or _embedded_cover(epub) != _embedded_cover(_export(new, work)):
+        from collections import Counter
+        expected = Counter(_media(source))
+        expected.update(sha256(data).digest() for data in preview["recovered"])
+        if expected != Counter(_media(new)):
+            raise ValueError("KFX media verification failed.")
+        if _embedded_cover(epub) != _embedded_cover(_export(new, work)):
             raise ValueError("Embedded cover changed.")
         before, rebuilt = inspect_kfx(source), inspect_kfx(new)
-        if before["toc"] and before["toc"] != rebuilt["toc"]:
+        def entries(book):
+            return [{k:v for k,v in entry.items() if k != "href" or not preview["recovered"]}
+                    for entry in book["toc"]]
+        if before["toc"] and entries(before) != entries(rebuilt):
             raise ValueError("Contents changed.")
     result = identifiers(new)
     container = _run("kfx-dump", "-f", "container", new)

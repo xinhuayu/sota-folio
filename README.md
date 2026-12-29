@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.13
+# Sōta Folio 1.3.14
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,6 +12,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
+- **Kindle audit in 1.3.14.** Recover linked images and table panels with permission, repair split links, and distinguish cover shortcuts from missing notes.
 - **KFX repair in 1.3.13.** Restore broken opening covers and supported reading links in compatible standalone KFX books. The audit checks Kindle identifiers, skips duplicate matches and verifies the replacement and thumbnail.
 - **Kindle audit and repair.** Scan a library, separate reading problems from minor warnings, preview supported repairs and replace verified copies with backups. See [Kindle audit](#kindle-audit).
 - **Automatic reference repair.** During conversion, Sōta Folio reconnects broken bracketed citations when a numbered entry is unique in a recognized bibliography. It looks for moved images by filename and uses embedded cover art for broken cover pages. When an inline image is absent and has only a generic label, the app removes the broken placeholder and reports the missing file. Descriptive captions and alternative text are preserved. The original book stays unchanged.
@@ -152,6 +153,10 @@ Sending the same source path and format to the same Kindle reuses its verified f
 Different books with matching names in one batch get distinct filenames. If an existing book is unrecognized or has changed on the device, automatic replacement stops. Check the file before enabling the same-name override in Settings for this session. The override excludes automatically numbered collisions.
 
 ## Kindle audit
+
+Scanning stays offline. For EPUB, AZW3 and compatible standalone KFX files, **Repairable** previews supported link repairs and the number of linked illustrations or table images. Repair asks separately before downloading from res.weread.qq.com, staticcdn1-5.umiwi.com or upload.yunpub.cn. These hosts see the requested paths and your IP address. Decline to skip those books. Only recognized image paths are accepted over HTTPS, without redirects. The app checks decoding and size, embeds each URL once and rechecks the book. A server can change the picture behind a URL, so review important figures against your source.
+
+Broken cover shortcuts are minor. Missing notes without a reliable target, unavailable images, unsupported hosts and ambiguous references need manual review. The tool does not invent missing text or redraw absent tables.
 
 **New in 1.3.12** · Filter by **Problems**, **Minor warnings**, **Needs checking** or **Repairable**. Broken reading links and missing figures are problems. Stale cover shortcuts and recognized sharing graphics are minor. Ambiguous markup needs checking. The scan and CSV export are read-only.
 

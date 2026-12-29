@@ -348,12 +348,12 @@ def _build_record0_kf8(text_length: int, num_text_records: int, exth: bytes,
                          fcis_idx: int, first_image: int = -1,
                         ncx_idx: int = -1, guide_idx: int = -1,
                         flow_count: int = 1, compression: int = 2,
-                        huff_idx: int = -1, huff_count: int = 0) -> bytes:
+                        huff_idx: int = -1, huff_count: int = 0, uid=None, locale=9) -> bytes:
     """Build record 0: PalmDOC (16B) + KF8 MOBI header (264B) + EXTH + title."""
     title_bytes = title.encode('utf-8')
     mobi_len = 264
     title_offset = 16 + mobi_len + len(exth)
-    uid = random.randint(0, 0xFFFFFFFF)
+    uid = random.randint(0, 0xFFFFFFFF) if uid is None else uid
 
     h = bytearray()
 
@@ -376,7 +376,7 @@ def _build_record0_kf8(text_length: int, num_text_records: int, exth: bytes,
     h += struct.pack('>I', first_non_text)              # 0x50: first non-book record
     h += struct.pack('>I', title_offset)                # 0x54: full name offset
     h += struct.pack('>I', len(title_bytes))            # 0x58: full name length
-    h += struct.pack('>I', 9)                           # 0x5C: locale = English
+    h += struct.pack('>I', locale)                      # 0x5C: locale
     h += struct.pack('>II', 0, 0)                       # 0x60: input/output language
     h += struct.pack('>I', 8)                           # 0x68: min version = 8
     h += struct.pack('>I', first_image if first_image >= 0 else 0xFFFFFFFF)  # 0x6C: first image
@@ -437,7 +437,7 @@ def _build_exth(title: str, author: str, language: str = 'en',
         return struct.pack('>II', code, 8 + len(payload)) + payload
 
     records = [
-        rec(100, author.encode('utf-8')),
+        *(rec(100, name.encode('utf-8')) for name in metadata.get('creators') or [author]),
         rec(204, struct.pack('>I', 202)),               # creator software = kindlegen Mac
         rec(205, struct.pack('>I', 2)),                 # creator major
         rec(206, struct.pack('>I', 9)),                 # creator minor

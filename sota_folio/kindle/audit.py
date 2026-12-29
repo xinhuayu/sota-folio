@@ -161,6 +161,9 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                     opening.add(resolve(first, element.get("src"))[0])
         from .repair import Plan
         plan = Plan(docs, ids, resolve, names)
+        from . import editorial
+        editorial.inspect(plan, [items.get(ref.get("idref")) for ref in spine], meta, row)
+        mended.update(plan.edited)
         for name, tree in checked(docs.items()):
             fallback = set()
             for switch in tree.findall(".//{*}switch"):
@@ -215,7 +218,7 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
                     plan.blocked = True
                     row["images"].append(f"{name} · {exc}")
         plan.finish(row, z, output, mended, opf, package, allowed_hosts)
-        if row.get("format") == "KFX" and not plan.remote:
+        if row.get("format") == "KFX" and not plan.remote and not row["editorial"]:
             from .kfx_repair import opening as check_opening
             check_opening(row, docs, first, resolve)
         if row.get("format") in ("AZW3", "KFX"):
@@ -410,12 +413,18 @@ def inspect(path, display, expected=None, error=None, savings=False, notify=lamb
         row["issues"].append(str(exc) or type(exc).__name__)
         if not row["sha256"]:
             row["checks"] = "Read failed"
-    if row["issues"] or row["links"] or row["images"]:
+    if row["issues"] or row["links"] or row["images"] or row.get("editorial") or row.get("cautions"):
         row["status"] = "Review"
     row["severity"] = row["status"]
     if row["issues"]:
         row["plan"] = ""
         row["severity"] = "Check" if all(i.startswith("Check markup") for i in row["issues"]) and not (row["links"] or row["images"]) else "Problem"
+    elif row.get("optional") and row.get("plan"):
+        row["severity"] = "Check"
+    elif row.get("editorial") and row.get("plan"):
+        row["severity"] = "Problem"
+    elif (row.get("cautions") or row.get("editorial")) and not (row["links"] or row["images"]):
+        row["severity"] = "Check"
     elif row["status"] == "Review":
         row["severity"] = "Check" if row.get("secondary_only") else "Minor" if row.get("minor_only") else "Problem"
     return row
@@ -454,6 +463,8 @@ def category(row):
         return row["status"]
     if row["issues"]:
         return "File or markup"
+    if row.get("editorial") or row.get("cautions"):
+        return "Text, notes or metadata"
     if row.get("minor_only") and not row["images"]:
         return "Cover links"
     if any("cover" not in link.split(" → ")[-1].lower() for link in row["links"]):
@@ -481,6 +492,10 @@ def duplicates(rows):
         title, author = key(title), key(row["author"])
         if title and author and author != "unknown":
             titles.setdefault((title, author), []).append(row)
+        if row.get("correction"):
+            pair = tuple(key(row["correction"][field]) for field in ("title", "author"))
+            if pair != (title,author):
+                titles.setdefault(pair, []).append(row)
     for label, groups in (("Exact", hashes), ("Same ID", identifiers), ("Possible", titles)):
         for group in groups.values():
             for row in group:
@@ -492,7 +507,7 @@ def duplicates(rows):
 
 
 def export(path, rows):
-    fields = "path title author format size status severity plan hosts result finding checks sections duplicate saved links images issues matches sha256".split()
+    fields = "path title author format size status severity plan optional hosts editorial cautions result finding checks sections duplicate saved links images issues matches sha256".split()
     def cell(value):
         if isinstance(value, list):
             value = "\n".join(value)

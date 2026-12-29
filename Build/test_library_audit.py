@@ -155,7 +155,29 @@ def main():
         assert example('<a href="cover.xhtml">Cover</a>')["severity"] == "Minor"
         assert example('<a href="001_Cover.xhtml#cover">Cover</a>')["severity"] == "Minor"
         assert example('<a href="001_Cover.xhtml#cover">Table 2</a>')["severity"] == "Problem"
-        assert example('<a id="noteBack_1" href="XXXXXXXX">[1]</a>')["issues"]
+        dangling = example('<a id="fnref_2" href="#fn_2">[2]</a>')
+        assert dangling["optional"] and dangling["plan"]
+        assert not example('<a id="fnref_2" href="#chapter_2">[2]</a>')["plan"]
+        existing = example('<a id="noteBack_1" href="#missingNotes">[1]</a><div id="missingNotes">缺注</div>')
+        assert existing["severity"] == "Check" and not existing["plan"]
+        from sota_folio.kindle.editorial import metadata
+        import xml.etree.ElementTree as ET
+        pages = [("a", ET.fromstring("<body><p>河流与城市的四季</p><p>甲甲 著</p><p>乙乙 译</p></body>")),
+                 ("b", ET.fromstring("<body><p>河流与城市的四季/甲甲著；乙乙译</p></body>"))]
+        wrong = dict(title="河流与城市的季",author="乙乙")
+        assert metadata(pages,wrong) == dict(title="河流与城市的四季",author="甲甲")
+        assert not metadata(pages[:1],wrong)
+        optional = example('<a id="noteBack_1" href="XXXXXXXX">[1]</a>')
+        assert optional["severity"] == "Check" and optional["optional"]
+        fixed, _, result = repair.prepare(sample, optional, base)
+        with ZipFile(fixed) as z:
+            assert b"[1]</span>" in z.read("a.xhtml") and b"XXXXXXXX" not in z.read("a.xhtml")
+        assert result["severity"] == "Passed"
+        assert not example('<a id="noteBack_2" href="XXXXXXXX">Appendix</a>')["plan"]
+        assert example('<a id="fnref_1" href="#bad">1</a><a id="fn_1" href="#fnref_1">1</a>')["plan"]
+        assert example('<p>这是一个普通的测试段落。。其余文字应当保留。</p>')["optional"]
+        assert not example('<p>这是一个普通的测试段落。。。其余文字应当保留。</p>')["plan"]
+        assert not example('<p>这是一个普通的测试段落。□其余文字应当保留。</p>')["plan"]
         assert example('<a id="noteBack_1" href="XXXXXXXX">[1]</a><p id="note_1">Note</p>')["plan"]
         assert example('<a id="annot" href="XXXXXXXX">1-1</a> A readable note follows.')["severity"] == "Check"
         from sota_folio.kindle import recovery

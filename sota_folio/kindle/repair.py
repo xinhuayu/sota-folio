@@ -16,9 +16,11 @@ from . import audit, transfer, recovery
 class Plan:
     def __init__(self, docs, ids, resolve, names):
         self.docs, self.ids, self.resolve, self.names = docs, ids, resolve, names
+        self.edited = set()
         self.changes = []
         self.remote = {}
         self.missing_notes = set()
+        self.inactive = []
         self.blocked = False
         self.minor = 0
         self.secondary = False
@@ -81,7 +83,33 @@ class Plan:
                 if key in self.ids[name] and text.strip("[]") == note[1]:
                     self.changes.append((name, node, attr, "#"+key))
                     return
+                if (text.strip("[]() ") == note[1] and not len(node) and
+                        not any(key in keys for keys in self.ids.values())):
+                    self.inactive.append((name,node,attr))
+                    return
                 self.missing_notes.add(name)
+            # Accept a damaged local note link only with a reciprocal, numbered anchor.
+            key = re.fullmatch(r"(noteBack|note|footnote_ref|footnote|fnref|fn)_(\d+)",node.get("id",""))
+            if key and text.strip("[]() ") == key[2]:
+                pairs = dict(noteBack="note",note="noteBack",footnote="footnote_ref",
+                             footnote_ref="footnote",fn="fnref",fnref="fn")
+                other = pairs[key[1]]+"_"+key[2]
+                matches = []
+                for dest in {target,name}:
+                    if other not in self.ids.get(dest,()):
+                        continue
+                    peer = self.docs[dest].find(".//*[@id='"+other+"']")
+                    if peer is not None and peer.get("href") and self.resolve(dest,peer.get("href")) == (name,node.get("id")):
+                        matches.append(dest)
+                if len(matches)==1:
+                    href = quote(posixpath.relpath(matches[0],posixpath.dirname(name)))+"#"+other
+                    self.changes.append((name,node,attr,href))
+                    return
+            if (key and key[1] in ("noteBack","footnote_ref","fnref") and not len(node)
+                    and text.strip("[]() ") == key[2] and target == name and anchor
+                    and anchor == other and not any(other in keys for keys in self.ids.values())):
+                self.inactive.append((name,node,attr))
+                return
             if anchor and target not in self.names:
                 found = [p for p, keys in self.ids.items() if anchor in keys and self.docs[p].tag.endswith("html")]
                 if len(found) == 1:
@@ -93,7 +121,21 @@ class Plan:
     def finish(self, row, archive, output, mended, opf, package, allowed_hosts):
         row["issues"].extend("Missing note destinations · "+n for n in sorted(self.missing_notes))
         row["hosts"] = sorted({recovery.urlsplit(url).hostname for url in self.remote})
-        pending = self.changes or mended or self.remote
+        row["metadata_only"] = False
+        row["optional"] = bool((self.inactive or row.get("cosmetic")) and not
+            (self.changes or self.remote or row["correction"] or mended-self.edited or
+             (row["editorial"] and not row.get("cosmetic"))))
+        if self.inactive:
+            row["editorial"].append(f"Keep {len(self.inactive)} missing note numbers as plain text")
+        if (row["format"] == "AZW3" and row["correction"] and not row["issues"]
+                and not mended and not self.changes and not self.remote and not self.inactive
+                and not {"META-INF/encryption.xml", "META-INF/signatures.xml"} & self.names):
+            row["metadata_only"] = True
+            row["plan"] = "Library metadata only · "+row["editorial"][0]
+            if row["images"] or row["links"]:
+                row["plan"] += " · existing resource warnings remain"
+            return
+        pending = self.changes or self.inactive or mended or self.remote or row["correction"]
         if self.secondary:
             row["secondary_only"] = not self.blocked and not pending
             self.blocked = True
@@ -103,11 +145,11 @@ class Plan:
                 {"META-INF/encryption.xml", "META-INF/signatures.xml"} & self.names):
             return
         notes = sum(attr is None for _, _, attr, _ in self.changes)
-        steps = []
+        steps = list(row["editorial"])
         if self.remote:
             steps.append(f"Download and embed {len(self.remote)} images or table panels")
-        if mended:
-            steps.append(f"Repair split markup in {len(mended)} sections")
+        if mended - self.edited:
+            steps.append(f"Repair split markup in {len(mended - self.edited)} sections")
         if self.changes:
             steps.append(f"Restore {len(self.changes)-notes} links and {notes} linked note markers")
         row["plan"] = " · ".join(steps)
@@ -123,9 +165,16 @@ class Plan:
                     any(it.get("id") == spine[0].get("idref") and it.get("href") == "Text/cover_page.xhtml"
                         for it in package.findall("{*}manifest/{*}item"))):
                 spine.remove(spine[0])
-        if files or row["format"] == "AZW3":
+        if row["correction"]:
+            from .editorial import apply_metadata
+            apply_metadata(package, self.docs, row, changed)
+        if files or row["correction"] or row["format"] == "AZW3":
             changed.add(opf)
             self.docs[opf] = package
+        for name, node, attr in self.inactive:
+            changed.add(name)
+            node.attrib.pop(attr)
+            node.tag = node.tag[:-1]+"span"
         for heading, (dest, key) in self.headings.items():
             heading.set("id", key)
             changed.add(dest)
@@ -187,7 +236,14 @@ def prepare(source, row, work, allowed_hosts=()):
         raise ValueError("Repair plan changed. Scan again.")
     if source != epub:
         new = work/"fixed.azw3"
-        convert_epub(fixed, new, optimize_images=False, kindle_identity=meta)
+        if preview.get("correction"):
+            meta["creators"] = [preview["correction"]["author"]]
+        if preview.get("metadata_only"):
+            from .editorial import update_header
+            update_header(source, new, preview["correction"])
+            preview.update(preview["correction"], recovered=[])
+        else:
+            convert_epub(fixed, new, optimize_images=False, kindle_identity=meta)
         payload = new.read_bytes()
         if any(data not in payload for data in preview["recovered"]):
             raise ValueError("Recovered image missing after rebuild.")
@@ -202,8 +258,16 @@ def prepare(source, row, work, allowed_hosts=()):
     if source != epub and (preview["text_digest"] != after.get("text_digest") or
             any(preview[k] > after.get(k, 0) for k in ("artwork", "navigation", "internal_links"))):
         raise ValueError("Text or resource checks changed during rebuild. Original kept.")
-    if (after["severity"] not in ("Passed", "Minor") or after["sections"] < row["sections"]
-            or any(after[k] != row[k] for k in ("title", "author"))):
+    if preview.get("metadata_only"):
+        if (after.get("correction") or any(after.get(k) != preview.get(k) for k in
+                ("issues","images","links","title","author","sections","text_digest","navigation","artwork","internal_links"))):
+            raise ValueError("Metadata verification failed. Original kept.")
+        return fixed, thumb, after
+    unchanged_caution = (after["severity"] == "Check" and after.get("cautions") and
+                         after["cautions"] == row.get("cautions") and not any(after.get(k) for k in
+                         ("links","images","issues","plan","editorial")))
+    if ((after["severity"] not in ("Passed", "Minor") and not unchanged_caution) or after["sections"] < row["sections"]
+            or any(after[k] != preview[k] for k in ("title", "author"))):
         raise ValueError("Recheck failed. Original kept. "+str(after["issues"][:1]))
     return fixed, thumb, after
 
@@ -212,7 +276,7 @@ BACKUPS = Path.home()/"Documents"/"Sota Folio backups"/"Audit"
 
 
 def eligible(row, device):
-    if not row.get("plan") or row["duplicate"] or row["severity"] != "Problem":
+    if not row.get("plan") or row["duplicate"] or (row["severity"] != "Problem" and not row.get("optional")):
         return False
     if device["kind"] == "folder":
         return True

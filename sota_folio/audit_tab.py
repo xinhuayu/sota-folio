@@ -26,6 +26,7 @@ FILTERS = {
     "Repairable": lambda r: r.get("eligible"),
     "Repair results": lambda r: r.get("result"),
     "Review": lambda r: r["status"] == "Review",
+    "Text and notes": lambda r: r.get("editorial") or r.get("cautions"),
     "Broken links": lambda r: r["links"],
     "Reading links": lambda r: audit.category(r) == "Reading links",
     "Cover links": lambda r: audit.category(r) == "Cover links",
@@ -71,7 +72,7 @@ class AuditTab(ttk.Frame):
         self.mode.bind("<<ComboboxSelected>>", self.refresh)
         self.fix = ttk.Button(line, text="Repair & replace…", command=self.repair_books, state="disabled")
         self.fix.pack(side="right")
-        ttk.Label(line, text="Repair selected books or all eligible books in view.").pack(side="left")
+        ttk.Label(line, text="Select optional fixes individually. Bulk repair skips them.").pack(side="left")
         cols = (("title", "Book", 152), ("format", "Type", 47), ("severity", "Severity", 69),
                 ("links", "Links", 43), ("images", "Images", 52), ("duplicate", "Duplicate", 68),
                 ("size", "Size", 70), ("saved", "Potential saving", 95))
@@ -201,7 +202,12 @@ class AuditTab(ttk.Frame):
             lines = [r["path"], " · ".join(filter(None, (r["title"], r["author"], audit.category(r)))), r["checks"]]
             if r.get("result"):
                 lines.insert(0, r["result"])
+            lines.extend(r.get("cautions", []))
+            if not r.get("eligible"):
+                lines.extend(r.get("editorial", []))
             if r.get("eligible"):
+                if r.get("optional"):
+                    lines.append("Optional · skipped in bulk repairs unless explicitly selected.")
                 lines.append(r["plan"])
             elif r.get("secondary_only"):
                 lines.append("Check a front-matter shortcut or return link beside readable note text.")
@@ -226,6 +232,11 @@ class AuditTab(ttk.Frame):
         if not batch:
             messagebox.showinfo("Audit", "No eligible books selected. Try the Repairable filter.", parent=self)
             return
+        if not self.tree.selection():
+            batch = {p:r for p,r in batch.items() if not r.get("optional")}
+            if not batch:
+                messagebox.showinfo("Audit", "Select an optional repair explicitly to apply it.", parent=self)
+                return
         online = [r for r in batch.values() if r.get("hosts")]
         hosts = sorted({host for r in online for host in r["hosts"]})
         if online and not messagebox.askyesno("Download linked images?",
@@ -261,7 +272,7 @@ class AuditTab(ttk.Frame):
             self.outcome = "Rescan required"
             self.mode.set("Repair results")
             self.done()
-            warnings = sum(r["severity"] == "Check" for r in completed)
+            warnings = sum("Thumbnail not verified" in r["issues"] for r in completed)
             self.summary.set(f"{len(completed)} of {len(batch)} replaced · {warnings} thumbnail warnings · "
                              "Select a result for details. Scan again before further repairs.")
         def run(item):

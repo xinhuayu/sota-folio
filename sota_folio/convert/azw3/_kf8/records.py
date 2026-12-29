@@ -442,11 +442,13 @@ def _build_exth(title: str, author: str, language: str = 'en',
         rec(205, struct.pack('>I', 2)),                 # creator major
         rec(206, struct.pack('>I', 9)),                 # creator minor
         rec(207, struct.pack('>I', 0)),                 # creator build
-        rec(501, b'PDOC'),                              # personal document
+        rec(501, metadata.get('cde', 'PDOC').encode('ascii')),
         rec(503, title.encode('utf-8')),
         rec(524, language.encode('utf-8')),
         rec(125, struct.pack('>I', num_images)),
     ]
+    if metadata.get('asin'):
+        records.extend(rec(code, metadata['asin'].encode('ascii')) for code in (113, 504))
     for code, key in [(101, 'publisher'), (103, 'description'), (105, 'subject')]:
         val = metadata.get(key)
         if val:

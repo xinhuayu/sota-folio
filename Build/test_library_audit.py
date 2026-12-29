@@ -1,0 +1,146 @@
+"""Exercise audit results, the USB protocol and the real tab without a Kindle."""
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+import tkinter as tk
+from unittest.mock import patch, Mock
+from zipfile import ZipFile
+
+from PIL import Image
+from Build.test_window import make_pdf, pump
+from sota_folio.kindle import audit
+from sota_folio.convert.pipeline import convert_book
+from sota_folio.convert.kfx.images import compress_kfx_images
+
+
+def main():
+    with TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder):
+        from sota_folio.app import App
+        base = Path(folder)
+        library = base / "books"
+        library.mkdir()
+        make_pdf(library / "pdf.pdf")
+        (library / "bad.kfx").write_bytes(b"CONT")
+        (library / "protected.kfx").write_bytes(b"\xeaDRMION\xee")
+        (library / "notes.sdr").mkdir()
+        (library / "notes.sdr" / "skip.azw").touch()
+        with ZipFile(library / "a.epub", "w") as z:
+            z.writestr("META-INF/container.xml", '<container><rootfile full-path="x.opf"/></container>')
+            z.writestr("x.opf", '<package><metadata><title>图书</title><creator>Author</creator></metadata>'
+                       '<manifest><item id="x" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                       '<spine><itemref idref="x"/></spine></package>')
+            z.writestr("a.xhtml", '<html><body id="ok"><a href="#ok">Good</a><a href="#bad">Bad</a>'
+                       '<script src="../js/kobo.js"></script><link href="template.xpgt"/>'
+                       '<img src="missing.jpg"/><img src="missing.jpg"/>'
+                       '<a href="https://example.org">Outside</a></body></html>')
+        shutil.copyfile(library / "a.epub", library / "b.epub")
+        shutil.copyfile(library / "a.epub", library / "c.epub")
+        with ZipFile(library / "c.epub", "a") as z:
+            z.comment = b"Other edition"
+        Image.new("RGBA", (320, 160), (255, 0, 0, 128)).save(base / "chart.png", compress_level=0)
+        page = base / "book.html"
+        page.write_text('<h1>Sample</h1><p>Introduction.</p><img src="chart.png"/>')
+        book = library / "test.kfx"
+        convert_book(page, book, dict(kfx_grayscale=False, optimize_images=False))
+        shrunk = base / "shrunk.kfx"
+        compress_kfx_images(book, shrunk, extra_lossless=True)
+        saving = book.stat().st_size - shrunk.stat().st_size
+        assert saving > 0
+        assert audit.inspect(book, book.name, savings="quick")["saved"] > 0
+        assert audit.inspect(shrunk, shrunk.name, savings=True)["saved"] == 0
+        def snapshot():
+            return {p.name:p.read_bytes() for p in library.rglob("*") if p.is_file()}
+        before = snapshot()
+        root = tk.Tk()
+        root.withdraw()
+        window = App(root)
+        tab = window.audit_tab
+        window.tabs.select(tab)
+        tab.measure.set(True)
+        tab.start(dict(kind="folder", name="Test", path=library))
+        pump(root, lambda: window.job is None)
+        rows = {r["path"]:r for r in tab.rows}
+        print(tab.summary.get(), saving, rows.get("test.kfx"))
+        assert len(rows) == 7 and before == snapshot()
+        assert rows["test.kfx"]["saved"] == saving
+        assert rows["pdf.pdf"]["status"] == "Passed"
+        assert rows["protected.kfx"]["status"] == "Protected"
+        assert rows["bad.kfx"]["status"] == "Review"
+        assert rows["a.epub"]["duplicate"] == "Exact" and rows["c.epub"]["duplicate"] == "Possible"
+        assert len(rows["a.epub"]["images"]) == len(rows["a.epub"]["links"]) == 1
+        assert "2 references" in rows["a.epub"]["images"][0]
+        tab.mode.set("Duplicates")
+        tab.sort("size")
+        assert len(tab.tree.get_children()) == 3
+        tab.tree.selection_set("0")
+        tab.detail()
+        assert "missing.jpg" in tab.details.get("1.0", "end")
+        report = base / "audit.csv"
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(report)):
+            tab.export()
+        with report.open(encoding="utf-8-sig", newline="") as stream:
+            assert len(list(csv.DictReader(stream))) == 7
+        from sota_folio.kindle import repair
+        sample = library / "repair.epub"
+        def example(body):
+            with ZipFile(library / "a.epub") as src, ZipFile(sample, "w") as out:
+                for n in src.namelist():
+                    data = src.read(n).replace("图书".encode(), b"Example")
+                    if n == "a.xhtml":
+                        data = f'<html><body id="note1">{body}</body></html>'.encode()
+                    out.writestr(n, data)
+            return audit.inspect(sample, sample.name)
+        assert example('<a href="cover.xhtml">Cover</a>')["severity"] == "Minor"
+        assert not example('<img src="figure.jpg"/>')["plan"]
+        assert not example('<a href="old.xhtml#note1">1</a><img src="https://example.org/art"/>')["plan"]
+        row = example('<a href="old.xhtml#note1">1</a><a href="#note1" type="noteref"><img src="note.png"/></a>')
+        assert row["plan"] and not repair.eligible(dict(row, duplicate="Possible"), tab.device)
+        original = sample.read_bytes()
+        sample.write_bytes(b"changed")
+        try:
+            repair.replace(row, tab.device, base / "backup")
+        except ValueError:
+            assert sample.read_bytes() == b"changed"
+        else:
+            raise AssertionError("Changed file accepted")
+        sample.write_bytes(original)
+        tab.start(tab.device)
+        pump(root, lambda: window.job is None)
+        tab.mode.set("Repairable")
+        tab.refresh()
+        assert len(tab.tree.get_children()) == 1
+        real_replace = repair.replace
+        with patch("tkinter.messagebox.askyesno", return_value=True), patch.object(
+                repair, "replace", side_effect=lambda r, dev: real_replace(r, dev, base / "backup")):
+            tab.repair_books()
+            pump(root, lambda: window.job is None)
+        assert "1 of 1 replaced" in tab.summary.get(), tab.summary.get()
+        assert next((base / "backup").rglob(sample.name)).read_bytes() == original
+        assert audit.inspect(sample, sample.name)["severity"] == "Passed"
+        assert len(list(library.glob("*.epub"))) == 4
+        window.close()
+
+        def device(args, **kwargs):
+            work = Path(args[1]).parent
+            assert json.loads(Path(args[1]).read_text())["action"] == "audit"
+            records = [dict(total=2)]
+            for i in range(2):
+                local = f"{i:06d}.txt"
+                (work / local).write_bytes(b"abc")
+                records.append(dict(local=local, path=f"documents/{i}.txt", size=3+i, error=None))
+            (work / "books.jsonl").write_text("".join(json.dumps(r)+"\n" for r in records))
+            Path(args[2]).write_text(json.dumps(records[0]))
+            return Mock(returncode=0, **{"poll.return_value":0})
+        results = []
+        with patch.object(audit.subprocess, "Popen", side_effect=device):
+            audit.scan(dict(kind="mtp", id="Test"), False,
+                       lambda k, v: results.append(v["status"]) if k == "row" else None)
+        assert results == ["Limited", "Review"]
+        print("Library audit passed")
+
+
+if __name__ == "__main__":
+    main()

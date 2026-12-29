@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.11
+# Sōta Folio 1.3.12
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -12,9 +12,10 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 ## What's new in 1.3
 
-- **Automatic reference repair in 1.3.11.** During conversion, Sōta Folio reconnects broken bracketed citations when a numbered entry is unique in a recognized bibliography. It looks for moved images by filename and uses embedded cover art for broken cover pages. When an inline image is absent and has only a generic label, the app removes the broken placeholder and reports the missing file. Descriptive captions and alternative text are preserved. The original book stays unchanged.
+- **Kindle audit and repair.** Scan a library, separate reading problems from minor warnings, preview supported repairs and replace verified copies with backups. See [Kindle audit](#kindle-audit).
+- **Automatic reference repair.** During conversion, Sōta Folio reconnects broken bracketed citations when a numbered entry is unique in a recognized bibliography. It looks for moved images by filename and uses embedded cover art for broken cover pages. When an inline image is absent and has only a generic label, the app removes the broken placeholder and reports the missing file. Descriptive captions and alternative text are preserved. The original book stays unchanged.
 
-- **Extra lossless compression in 1.3.10.** KFX conversion and Shrink can now reduce image storage without changing the pixels produced by your selected picture settings. This optional offline step may take several minutes.
+- **Extra lossless compression.** KFX conversion and Shrink can now reduce image storage without changing the pixels produced by your selected picture settings. This optional offline step may take several minutes.
 - **Pictures fitted to the Kindle screen.** KFX conversion and the **Shrink** tab now reduce pictures that are larger than a Paperwhite screen (1264 × 1680 pixels, or sideways for wide pictures). Pictures with small lettering or fine lines keep up to twice that size for zooming. The cover stays unchanged. Clear **Fit pictures to Kindle screen** or choose **Keep original** to turn this off.
 - **Faster pictures in AZW3 books.** New AZW3 books store standard JPEGs, which open faster than progressive ones. In the **Shrink** tab, **Pictures in AZW3 books** now starts at **Grayscale, color cover**, which also drops color the Paperwhite cannot show. Choose **No loss of detail** to keep color.
 - **KFX cover descriptions in 1.3.9.** When an EPUB image points to a hidden text description, Sōta Folio keeps the image label and description together as alt text. This prevents a second copy of the cover text from appearing in the book or triggering a text mismatch warning. Reconvert the original EPUB to apply the fix. The source file stays unchanged.
@@ -23,7 +24,7 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 - **Text direction.** Open a scanned PDF and leave **Text direction in PDF** on **Auto**. Sōta Folio reads vertical columns from right to left and produces horizontal text that wraps at your chosen font size. For poetry or sparse pages, select **Vertical Chinese**. Select **Horizontal** to disable reordering.
 - **Optional Simplified Chinese.** Under **More options**, turn on **Convert Traditional Chinese to Simplified** for the selected book. By default the app keeps the recognized script. The setting leaves images and link targets unchanged.
 - **Cleaner English scans.** The converter checks embedded OCR and newly recognized text for stray pen marks, misread parentheses and missing spaces. It compares suspect page numbers with nearby pages and lets reviewers exclude individual scan fragments from the same PDF.
-- **A redesigned workspace** groups conversion, cleanup, compression and reading into four tabs. Set options per book, stop after the current book or cancel a batch.
+- **A redesigned workspace** groups conversion, cleanup, compression and reading alongside the Kindle audit tab. Set options per book, stop after the current book or cancel a batch.
 - **Better scanned books** use repeated text to check uncertain Chinese OCR, recover missing contents links from printed headings and avoid duplicated headings. Black-and-white drawings can keep their original pixels in compact PNGs.
 - **More readable tables and figures** separate neighboring illustrations and keep captions and labels with the image. If the crop would split a chart, the converter can keep the page intact.
 - **Safer Kindle transfers** check the converted file before copying. If a scripted OCR correction cannot be matched, the result needs review before transfer.
@@ -148,6 +149,22 @@ Batch image tools optimize supported KFX and AZW3 files. USB copy can send KFX o
 Sending the same source path and format to the same Kindle reuses its verified filename, even after a restart or when the computer saves a numbered copy. Sōta Folio checks the previous file, verifies a local backup before replacement and refreshes the KFX Library thumbnail. Identical files stay in place. Local transfer records in %LOCALAPPDATA%/Sota Folio contain a hashed lookup key, Kindle filename and file digest.
 
 Different books with matching names in one batch get distinct filenames. If an existing book is unrecognized or has changed on the device, automatic replacement stops. Check the file before enabling the same-name override in Settings for this session. The override excludes automatically numbered collisions.
+
+## Kindle audit
+
+**New in 1.3.12** · Filter by **Problems**, **Minor warnings**, **Needs checking** or **Repairable**. Broken reading links and missing figures are problems. Stale cover shortcuts and recognized sharing graphics are minor. Ambiguous markup needs checking. The scan and CSV export are read-only.
+
+Choose **Repair & replace…** to preview the selected candidates or, with no selection, all eligible books in view. Confirm once for the batch. The app can reconnect unique destinations, match numbered chapter headings and replace missing linked note icons with numbered text. It skips duplicate matches and unresolved artwork. KFX and protected titles remain read-only. USB repair supports eligible AZW3 files directly in documents. Folder repair supports AZW3 and EPUB. Rebuilding can affect layout and reading positions.
+
+The app checks the rebuilt file before replacing the original under the same name. Verified originals are saved under **Documents / Sota Folio backups / Audit**. Kindle AZW3 repairs keep the book identifier and refresh the device thumbnail. Select **Repair results** for backups or thumbnail warnings. Rescan before another batch.
+
+Choose **Scan Kindle** for a USB Kindle or **Scan folder** for a mounted documents folder or backup. The USB scan reads documents and EPUB Books into temporary local files. It skips hidden entries and .sdr companion folders. You can cancel and export the completed rows. Scanning never repairs, deletes or replaces a book.
+
+Select a row for file paths and findings. **Review** includes unreadable files, invalid reading order, broken internal targets and image problems. The scanner inspects EPUB markup and local exports of readable KFX, AZW, AZW3, MOBI and PRC books. PDF checks include pages, internal destinations and embedded image resources. External websites are never contacted. **Protected** and **Limited** indicate partial coverage. A pass applies only to the checks shown.
+
+**Exact** matches have identical SHA-256 hashes. **Possible** matches share a normalized title and author and may be different editions. Enable **Measure lossless KFX savings** to run Shrink on temporary copies of supported standalone KFX files. The total includes each measured copy. Zero means no smaller verified output, and a dash means unmeasured. CSV export includes all scanned rows and byte counts.
+
+For a large library, select **Quick estimate** to try the lossless JPEG optimizer and a faster PNG pass on every eligible image. It compares decoded pixels and display metadata. This estimate can differ from Shrink, which also runs the slower PNG optimizer and validates the rebuilt book. Leave Quick estimate off for a full lossless trial. Repeated missing image references are grouped by target.
 
 ## Check chapter links and covers
 

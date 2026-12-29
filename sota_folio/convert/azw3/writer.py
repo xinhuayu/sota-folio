@@ -60,7 +60,7 @@ def read_xhtml(data):
         return ET.fromstring(re.sub(rb"&[A-Za-z][A-Za-z0-9]+;", entity, data))
 
 
-def convert_epub(src, dest, fallback_title=None, optimize_images=True, text_compression="palmdoc"):
+def convert_epub(src, dest, fallback_title=None, optimize_images=True, text_compression="palmdoc", kindle_identity=None):
     if text_compression not in {"palmdoc", "compact"}:
         raise ValueError("AZW3 text compression must be palmdoc or compact.")
     with ZipFile(src) as archive:
@@ -135,7 +135,7 @@ def convert_epub(src, dest, fallback_title=None, optimize_images=True, text_comp
                 position = document.anchors[index].get(anchor, 0)
                 guides.append(dict(type=kind, label="Contents" if kind == "toc" else kind.title(),
                                    fragment=index, position=position))
-        write_kf8(dest, text, chunks, toc, document.flows, images, title, author, language, guides, text_compression=text_compression)
+        write_kf8(dest, text, chunks, toc, document.flows, images, title, author, language, guides, text_compression=text_compression, kindle_identity=kindle_identity)
 
 
 class NavEntry(NamedTuple):
@@ -518,7 +518,7 @@ class Chapters:
         return b"".join(parts), chunks, toc
 
 
-def write_kf8(dest, text, chunks, toc, flows, images, title, author, language, guides=(), text_compression="palmdoc"):
+def write_kf8(dest, text, chunks, toc, flows, images, title, author, language, guides=(), text_compression="palmdoc", kindle_identity=None):
     if text_compression not in {"palmdoc", "compact"}:
         raise ValueError("AZW3 text compression must be palmdoc or compact.")
     flow_ends = [len(text)]
@@ -548,7 +548,7 @@ def write_kf8(dest, text, chunks, toc, flows, images, title, author, language, g
         compression = 0x4448
     if layout["total"] > 65535:
         raise ValueError("This book is too large for one AZW3 file.")
-    exth = kf8._build_exth(title, author, language, cover_offset=images.cover,
+    exth = kf8._build_exth(title, author, language, metadata=kindle_identity, cover_offset=images.cover,
                           thumb_offset=images.thumbnail, num_images=len(images.records))
     header = kf8._build_record0_kf8(
         len(text), len(text_records), exth, title, layout["first_non_text"],

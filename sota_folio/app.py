@@ -194,6 +194,9 @@ class App:
         self.tabs.add(self.shrink_tab, text="Shrink")
         self.read_tab = ReadTab(self.tabs, self)
         self.tabs.add(self.read_tab, text="Read")
+        from sota_folio.audit_tab import AuditTab
+        self.audit_tab = AuditTab(self.tabs, self)
+        self.tabs.add(self.audit_tab, text="Kindle audit")
         self.tabs.enable_traversal()
 
         convert.columnconfigure(0, weight=3, uniform="half")
@@ -1082,11 +1085,15 @@ class App:
         self.job.cancel.set()
         self.cancel_button.state(["disabled"])
         self.stop_button.state(["disabled"])
+        if self.audit_tab.running:
+            self.status.set("Cancelling audit. Completed results will stay visible.")
+            return
         self.status.set("Cancelling. Saved books stay saved, and a Kindle copy already under way will finish.")
 
     def _poll(self):
         try:
             self.background.poll()
+            self.audit_tab.drain()
             self._job_events()
         finally:
             # One failed update must not freeze the window.

@@ -140,7 +140,7 @@ def _legacy_epub(folder,dest):
         for name,data in files.items():z.writestr('OEBPS/'+name,data)
 
 
-def convert_mobi(source,destination,*,force=False,text_compression='palmdoc',remove_watermark=True):
+def convert_mobi(source,destination,*,force=False,text_compression='palmdoc',remove_watermark=True,optimize_images=True):
     from sota_folio.files import staged_book
     from sota_folio.convert.mobi._mobi.mobi_sectioner import Sectionizer
     from sota_folio.convert.mobi._mobi.mobi_header import MobiHeader
@@ -169,11 +169,14 @@ def convert_mobi(source,destination,*,force=False,text_compression='palmdoc',rem
             for info in before.infolist():
                 data=before.read(info)
                 if info.filename==package_path:
+                    # KindleUnpack repeats titles verbatim inside an informational
+                    # XML comment. A double hyphen there invalidates the package.
+                    data=re.sub(br'<!-- BEGIN INFORMATION ONLY .*?END INFORMATION ONLY -->',b'',data,flags=re.S)
                     pkg=ET.fromstring(data);metadata=pkg.find('{*}metadata');creator=metadata.find('{'+DC+'}creator')
                     if creator is None:creator=ET.SubElement(metadata,'{'+DC+'}creator')
                     if not (creator.text or '').strip():creator.text='Unknown'
                     data=ET.tostring(pkg,encoding='utf-8',xml_declaration=True)
-                if info.filename.lower().endswith((".png", ".jpg", ".jpeg")):
+                if optimize_images and info.filename.lower().endswith((".png", ".jpg", ".jpeg")):
                     from sota_folio.images import optimize_image
                     data = optimize_image(data)
                 after.writestr(info,data)

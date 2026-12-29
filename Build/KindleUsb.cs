@@ -199,6 +199,56 @@ class KindleUsb {
         finally { cacheLock.ReleaseMutex(); }
     }
  }
+ // Audit has read-only device access. Never use device names as local paths.
+ static void Inventory(string parent,string prefix,List<Tuple<string,string,long>> books,int depth){
+  if(depth>64)throw new IOException("Too many nested folders.");
+  foreach(var pair in Children(parent)){
+   string name=pair.Key, path=prefix+name;
+   if(name.EndsWith(".sdr",StringComparison.OrdinalIgnoreCase)||name.StartsWith("."))continue;
+   long size=-1;
+   try{size=Size(pair.Value);}catch(COMException){}
+   if(Regex.IsMatch(Path.GetExtension(name),@"^\.(kfx|azw[0-9]?|mobi|prc|epub|txt|pdf|kpf|cbz|cbr|docx?|html?|rtf|fb2|tpz|pobi|djvu)$",RegexOptions.IgnoreCase))
+    books.Add(Tuple.Create(path,pair.Value,size));
+   else if(size<=0)Inventory(pair.Value,path+"/",books,depth+1);
+  }
+ }
+ static void Audit(string root,string response,JavaScriptSerializer json,string target){
+  var books=new List<Tuple<string,string,long>>();
+  string docs;
+  if(!Children(root).TryGetValue("documents",out docs))throw new IOException("Kindle documents folder unavailable.");
+  if(target!=null){
+   string id;
+   if(!target.StartsWith("documents/")||!Children(docs).TryGetValue(target.Substring(10),out id))
+    throw new IOException("Book moved or removed. Scan again.");
+   books.Add(Tuple.Create(target,id,Size(id)));
+  }else{
+  Inventory(docs,"documents/",books,0);
+  string epub;
+  if(Children(root).TryGetValue("EPUB Books",out epub))Inventory(epub,"EPUB Books/",books,0);
+  }
+  string folder=Path.GetDirectoryName(Path.GetFullPath(response));
+  using(var log=new StreamWriter(Path.Combine(folder,"books.jsonl"),false,new UTF8Encoding(false))){
+   log.AutoFlush=true;
+   log.WriteLine(json.Serialize(new{total=books.Count}));
+   for(int i=0;i<books.Count;i++){
+    // Bound the temporary USB queue while the app decodes or compresses a book.
+    if(i>=3){
+     string prior=Path.Combine(folder,(i-3).ToString("D6")+Path.GetExtension(books[i-3].Item1).ToLowerInvariant());
+     int polls=0;
+     while(File.Exists(prior)){
+      if(++polls>36000)throw new IOException("Audit reader stopped responding.");
+      Thread.Sleep(100);
+     }
+    }
+    var item=books[i];
+    string local=i.ToString("D6")+Path.GetExtension(item.Item1).ToLowerInvariant(),error=null;
+    try{ReadBackup(item.Item2,Path.Combine(folder,local),item.Item3);}
+    catch(Exception e){error=e.Message;}
+    log.WriteLine(json.Serialize(new{path=item.Item1,local=local,size=item.Item3,error=error}));
+   }
+  }
+  File.WriteAllText(response,json.Serialize(new{total=books.Count}),Encoding.UTF8);
+ }
  [STAThread] static int Main(string[] args){AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);Device device=null;
   try{
    var json=new JavaScriptSerializer{MaxJsonLength=int.MaxValue};var request=json.Deserialize<Request>(File.ReadAllText(args[0],Encoding.UTF8));
@@ -212,7 +262,7 @@ class KindleUsb {
    if(!devices.Contains(request.device))throw new IOException("The selected Kindle is disconnected. Your local book is saved.");
    device=(Device)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("f7c0039a-4762-488a-b4b3-760ef9a1ba9b")));
    var client=(Values)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0c15d503-d017-47ce-9016-7b3f978721cc")));
-   var access=new Key("204d9f0c-2292-4080-9f42-40664e70f859",9);client.SetUInt(ref access,0xC0000000); // GENERIC_READ | GENERIC_WRITE for explicitly requested transfers
+   var access=new Key("204d9f0c-2292-4080-9f42-40664e70f859",9);client.SetUInt(ref access,request.action=="audit" ? 0x80000000u : 0xC0000000u); // GENERIC_READ | GENERIC_WRITE for explicitly requested transfers
    device.Open(request.device,client);Marshal.ReleaseComObject(client);device.Content(out content);content.Properties(out properties);content.Transfer(out resources);
    var selectedKeys=(PropertyKeys)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("de2d022d-2480-43be-97f0-d1fa2cf98f4f")));
    try {
@@ -227,6 +277,7 @@ class KindleUsb {
    }
    if(root==null)throw new IOException("Kindle storage properties unavailable");
 
+   if(request.action=="audit"){Audit(root,args[1],json,request.name);return 0;}
    if(request.action!="copy"&&request.action!="verify")throw new IOException("Unknown transfer action");
    string source=Path.GetFullPath(request.source),extension=Path.GetExtension(source).ToLowerInvariant();
    if(!File.Exists(source)||(extension!=".kfx"&&extension!=".azw3"&&extension!=".epub"))throw new IOException("Choose an existing KFX, AZW3 or EPUB book");
@@ -249,7 +300,7 @@ class KindleUsb {
      backup=ReplaceBook(parent,name,objectId,source,expected,request.backup_folder,request.transfer_id,oldSize,false,request.previous_sha256);replaced=true;
     }
    }else{
-    if(request.action=="verify")throw new IOException("The requested Kindle copy was not found");
+    if(request.action=="verify"||!System.String.IsNullOrEmpty(request.previous_sha256))throw new IOException("The requested Kindle copy was not found");
     objectId=Upload(parent,name,source);
     try{if(Name(objectId)!=name||Size(objectId)!=new FileInfo(source).Length||HashDevice(objectId)!=expected)throw new IOException("Kindle copy verification failed. Your local book is saved.");}catch{DeleteOne(objectId);throw;}
    }
@@ -260,7 +311,7 @@ class KindleUsb {
     {"kindle_replaced", replaced},
     {"kindle_backup", backup}
    };
-   if (request.action == "copy" && extension == ".kfx" && !string.IsNullOrEmpty(request.thumbnail))
+   if (request.action == "copy" && (extension == ".kfx" || extension == ".azw3") && !string.IsNullOrEmpty(request.thumbnail))
    {
     try
     {

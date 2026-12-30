@@ -77,7 +77,7 @@ def conversion_summary(report, *, full_corrections=False):
         summary = f"{display_size(before)} → {display_size(after)}\n{change} · {detail}"
         warnings = report.get("warnings", [])
         return summary + ("\n\n" + "\n".join(warnings) if warnings else "")
-    summary = "Converted through a validated EPUB." if report.get("document_pipeline") else "MOBI converted; text, images and available contents retained." if report.get("mobi_input") else "Body text justified and embedded fonts removed."
+    summary = "Converted through a validated EPUB." if report.get("document_pipeline") else "MOBI converted; text, images and available contents retained." if report.get("mobi_input") else "Book formatting processed."
     if "book_language" in report:
         summary = (
             f"Book language · {report['book_language']}\n"

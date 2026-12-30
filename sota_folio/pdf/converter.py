@@ -2664,6 +2664,8 @@ def _write_pdf_epub(src, working, output, cfg):
         if pending.strip() and current is not None:
             page_attr = ' '.join(map(str, sorted(pending_pages)))
             style = ' class="noindent reference"' if pending_pages & index_pages else ''
+            if pending_pages & cfg.get("_vertical_pages",set()):
+                style += ' data-vertical-source="1"'
             current["body"].append(f'<p{style} data-source-pages="{page_attr}">' + markup(pending, plain_tags) + "</p>")
             paragraph_count += 1
         pending = ""
@@ -3589,12 +3591,12 @@ def _write_pdf_epub(src, working, output, cfg):
                         text = imprints[text]
                     character_count += len(text)
                     if upright:
-                        if (value["vertical_start"] or (previous and
-                                (not previous.get("vertical") or previous["short"] or previous["page"] < p-1))):
+                        text = vertical.marked_text(value, text)
+                        if vertical.paragraph_start(previous, value, p, ocr_stats):
                             flush()
                         pending = join_text(pending, text, False, vocabulary, kept_hyphens)
                         pending_pages.add(p)
-                        previous = dict(vertical=True, short=value["vertical_short"], page=p)
+                        previous = dict(vertical=True, short=value["vertical_short"], page=p, row=value)
                         continue
                     if previous and previous.get("vertical"):
                         flush()
@@ -3844,7 +3846,7 @@ def _write_pdf_epub(src, working, output, cfg):
             ("content.opf", opf),
             ("toc.ncx", ncx),
             ("nav.xhtml", xhtml(contents, nav_body, language)),
-            ("style.css", CSS),
+            ("style.css", CSS + ("p[data-vertical-source]{margin:0 0 .35em}p strong{font-weight:bold;font-size:1.30em}p u,p cite{font-style:normal;text-decoration:underline}p cite{text-decoration-style:dotted}" if vertical_pages else "")),
             ("cover.xhtml", xhtml(cover_title, cover_body, language)),
             ("cover.png", cover),
         ]:

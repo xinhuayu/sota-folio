@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.4.0
+# Sōta Folio 1.5.0
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -10,7 +10,13 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 [Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
 
-## What's new in 1.4
+## What's new in 1.5
+
+- Choose **Text direction in PDF** and **Output text layout** independently. Read a vertical Chinese scan horizontally or keep right-to-left columns in EPUB and KFX.
+- Local PaddleOCR detects changes in type size and side marks within a column. Reflow preserves more paragraph continuations across columns and pages. Check poetry and annotations against the scan.
+- KFX uses the reader's font by default. Select **Keep embedded fonts** to retain publisher fonts. Relative sizes can distinguish verse from commentary in either layout.
+
+## Earlier changes in 1.4
 
 - **Author recovery.** Conversion checks for missing credits in the title, title page and copyright information. If needed, the bundled OCR reads the cover and opening images locally.
 - **Kindle audit.** The **Unknown authors** filter lists missing credits and shows the evidence for suggested names. You can repair verified author fields in a batch with backups and thumbnail checks.
@@ -258,3 +264,11 @@ Copyright © 2026 Sōta Folio contributors. The Sōta Folio application code is 
 KindleUnpack retains its GPLv3 license and modified Boko retains `GPL-3.0-or-later`. Other bundled components retain their own licenses. [Third-party notices](Licenses/Third-party%20notices.txt)
 
 Build the source checkout with one PowerShell command after installing the developer tools. Use the corresponding-source bundle from the same release when rebuilding a portable ZIP. [Build and run on Windows](docs/DEVELOPMENT.md) · [Prepare a GitHub release](docs/RELEASING.md)
+
+## Vertical Chinese
+
+Choose the PDF source direction separately from the output writing mode. For scanned Traditional Chinese, use the local PaddleOCR pack with zh-TW. Select horizontal-tb for horizontal reading or vertical-rl for vertical columns ordered right to left. Simplification is optional. Vertical line spacing controls the distance between columns.
+
+    python -m sota_folio.convert scan.pdf book.kfx --text-direction vertical --paddle --ocr-language zh-TW --writing-mode horizontal-tb
+
+EPUB output uses the same options. For corrected EPUB input, omit PDF flags and use --no-paragraph-joining to preserve paragraph breaks. Relative type sizes can survive font removal. Keep embedded fonts only when needed. Scan-based size and side-mark detection is approximate. Check narrow glyphs, changes between verse and notes, and page joins against the original.

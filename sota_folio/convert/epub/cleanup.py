@@ -79,25 +79,45 @@ def notice_blocks(tree, kept=(), marker=""):
     return result
 
 
-def clean_css(source,reader=True,keep_fonts=False):
+def _drop_type(d, reader, keep_fonts, kfx, preserve_scale):
+    if keep_fonts or not (reader or kfx):
+        return False
+    if d.lower_name=='font-family':
+        return True
+    if reader and d.lower_name=='font-size' and preserve_scale:
+        value=tinycss2.serialize(d.value).strip().lower()
+        # Keep the hierarchy scalable, independent of the reader's chosen face.
+        if re.fullmatch(r'(?:\d*\.)?\d+(?:em|rem|%)|larger|smaller|small|large|x-large',value):
+            return False
+        match=re.fullmatch(r'(\d*\.?\d+)(px|pt)',value)
+        if match:
+            unit=16 if match[2]=='px' else 12
+            size=float(match[1])/unit
+            if .65<=size<=2.5:
+                d.value=tinycss2.parse_component_value_list(f'{size:.3g}rem')
+                return False
+    return reader and d.lower_name in {'font-size','line-height'}
+
+
+def clean_css(source,reader=True,keep_fonts=False,kfx=False,preserve_scale=False):
     def declarations(tokens):
         out=[]
         for d in tinycss2.parse_declaration_list(tokens,skip_comments=True,skip_whitespace=True):
             if d.type!='declaration':continue
-            if reader and not keep_fonts and d.lower_name=='font':
+            if (reader or kfx) and not keep_fonts and d.lower_name=='font':
                 value=tinycss2.serialize(d.value)
                 if re.search(r'\b(?:bold|bolder|[6-9]00)\b',value):out.append('font-weight:bold;')
                 if re.search(r'\b(?:italic|oblique)\b',value):out.append('font-style:italic;')
                 continue
-            if reader and not keep_fonts and d.lower_name in {'font-family','font-size','line-height'}:continue
+            if _drop_type(d,reader,keep_fonts,kfx,preserve_scale):continue
             out.append(d.serialize()+';')
         return ''.join(out)
     result=[]
     for rule in tinycss2.parse_stylesheet(source,skip_comments=True,skip_whitespace=True):
         if rule.type=='at-rule':
-            if reader and not keep_fonts and rule.lower_at_keyword=='font-face':continue
+            if (reader or kfx) and not keep_fonts and rule.lower_at_keyword=='font-face':continue
             if rule.content is not None and rule.lower_at_keyword in {'media','supports','layer'}:
-                result.append('@'+rule.at_keyword+' '+tinycss2.serialize(rule.prelude)+'{'+clean_css(tinycss2.serialize(rule.content),reader,keep_fonts)+'}')
+                result.append('@'+rule.at_keyword+' '+tinycss2.serialize(rule.prelude)+'{'+clean_css(tinycss2.serialize(rule.content),reader,keep_fonts,kfx,preserve_scale)+'}')
             else:result.append(rule.serialize())
         elif rule.type=='qualified-rule':result.append(tinycss2.serialize(rule.prelude)+'{'+declarations(rule.content)+'}')
     return ''.join(result)
@@ -380,7 +400,7 @@ def replace_note_icons(trees, files, stats, *, join=True, kfx=False):
     return removed
 
 
-def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,stats=None,kept=(),marker=""):
+def clean_tree(tree,*,kfx=False,preserve_scale=False,reader=True,join=True,promotions=True,keep_fonts=False,stats=None,kept=(),marker=""):
     if stats is None:stats={}
     repair_content_tree(tree, stats)
     for k in ('promotional_blocks_removed','promotional_links_removed','paragraphs_joined','fonts_removed'):stats.setdefault(k,0)
@@ -413,16 +433,17 @@ def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,sta
             styles=[]
             for d in tinycss2.parse_declaration_list(node.get('style'),skip_comments=True,skip_whitespace=True):
                 if d.type=='declaration':
-                    if reader and not keep_fonts and d.lower_name=='font':
+                    if (reader or kfx) and not keep_fonts and d.lower_name=='font':
                         value=tinycss2.serialize(d.value)
                         if re.search(r'\b(?:bold|bolder|[6-9]00)\b',value):styles.append('font-weight:bold;')
                         if re.search(r'\b(?:italic|oblique)\b',value):styles.append('font-style:italic;')
-                    elif not(reader and not keep_fonts and d.lower_name in {'font-family','font-size','line-height'}):styles.append(d.serialize()+';')
+                    elif not(_drop_type(d,reader,keep_fonts,kfx,preserve_scale)):styles.append(d.serialize()+';')
             if styles:node.set('style',''.join(styles))
             else:node.attrib.pop('style',None)
-        if tag(node)=='font' and reader and not keep_fonts:
+        if kfx and not keep_fonts:node.attrib.pop('font-family',None)
+        if tag(node)=='font' and (reader or kfx) and not keep_fonts:
             node.tag='{'+XHTML+'}span';node.attrib.pop('face',None);node.attrib.pop('size',None)
-        if tag(node)=='style':node.text=clean_css(node.text or '',reader,keep_fonts)
+        if tag(node)=='style':node.text=clean_css(node.text or '',reader,keep_fonts,kfx,preserve_scale)
     if join:
         from sota_folio.pdf.text import join_text
         # Repair hard wraps within a paragraph without changing poetry/code/math.
@@ -450,7 +471,7 @@ def clean_tree(tree,*,reader=True,join=True,promotions=True,keep_fonts=False,sta
             nodes=list(parent);i=0
             while i+1<len(nodes):
                 a,b=nodes[i:i+2];left,right=text(a).rstrip(),text(b).lstrip()
-                protected=a in protected_nodes or b in protected_nodes or any(n.get('id') or n.get('name') or tag(n) in {'img','math','table','pre','br'} for n in b.iter()) or any(tag(n) in {'img','math','table','pre','br'} for n in a.iter())
+                protected=a.get("data-vertical-source") or b.get("data-vertical-source") or a in protected_nodes or b in protected_nodes or any(n.get('id') or n.get('name') or tag(n) in {'img','math','table','pre','br'} for n in b.iter()) or any(tag(n) in {'img','math','table','pre','br'} for n in a.iter())
                 special=any(re.search(r'note|poem|verse|caption|reference',n.get('class',''),re.I) for n in (a,b))
                 discretionary=bool(re.search(r'[A-Za-z]{2,}[-¬\u00ad]$',left) and re.match(r'[a-z]',right))
                 broken=bool(len(left)>=40 and not re.search(r'[.!?。！？:;：；][”’"\')]*$',left) and re.match(r'[a-z]',right))
@@ -527,7 +548,7 @@ def repair_symbols(tree, path, stats, warnings):
         warnings.append(f'{path}: marked {count} unknown symbol(s) with □. Check against the source ({codes}).')
 
 
-def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,author_ocr=True,kept=(),marker=""):
+def clean_epub(source,destination,*,keep_embedded_fonts=False,source_sections=None,writing_mode="auto",simplify_chinese=False,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,author_ocr=True,kept=(),marker=""):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src,dest=Path(source).resolve(),Path(destination).resolve()
@@ -587,7 +608,11 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
                         files[path] = ET.tostring(graphic,encoding='utf-8',xml_declaration=True)
         keep_fonts=any(PRIVATE.search(text(t)) for t in trees.values())
         keep_fonts = keep_fonts or any(name.endswith('.svg') and (b'@font-face' in data or any(0xe000<=ord(c)<=0xf8ff for c in data.decode('utf-8',errors='replace'))) for name,data in files.items())
-        if keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
+        if kfx:
+            if keep_fonts and not keep_embedded_fonts:
+                warnings.append('Private-use symbols may need publisher fonts. Check symbols or enable Keep embedded fonts.')
+            keep_fonts=bool(keep_embedded_fonts)
+        elif keep_fonts:warnings.append('Private-use characters detected; font resources retained to protect symbols.')
         removed_images = replace_note_icons(trees, files, stats, join=join, kfx=kfx)
         if stats.get('note_positions_estimated'):
             warnings.append(f"Check {stats['note_positions_estimated']} marker positions inferred from paragraph breaks. Convert the original PDF for precise placement.")
@@ -607,6 +632,22 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
             kept = {simplify(value) for value in kept}
             stats['simplified_characters'] = count
         path_repairs += repair_resource_paths(files, trees, reference)
+        if promotions:
+            # Missing share banners are not missing illustrations. Never infer this from size.
+            for doc,tree in trees.items():
+                for parent in tree.iter():
+                    for i,node in reversed(list(enumerate(parent))):
+                        if tag(node)!='img' or node.get('id') or node.get('data-src') or node.get('srcset'):
+                            continue
+                        src=node.get('src','')
+                        if not re.fullmatch(r'(?:[./\w-]+/)?书籍分享微(?:信)?[A-Za-z0-9_-]{4,40}\.(?:jpe?g|png)',src,re.I):
+                            continue
+                        if node.get('alt','').strip() not in ('','图像','圖片','图片') or reference(doc,src) in files:
+                            continue
+                        if i:parent[i-1].tail=(parent[i-1].tail or '')+(node.tail or '')
+                        else:parent.text=(parent.text or '')+(node.tail or '')
+                        parent.remove(node)
+                        stats['missing_share_banners_removed']=stats.get('missing_share_banners_removed',0)+1
         image_fixes = repair_images(files, trees, manifest, package_path, reference)
         missing_inline = sum(fix['kind'] == 'missing_inline_image' for fix in image_fixes)
         if missing_inline:
@@ -618,20 +659,48 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
                 path = paths.get(ref.get("idref"))
                 if path in trees:
                     source_sections[path] = source_section(trees[path], promotions, kept, marker)
+        if writing_mode not in ("auto", "vertical-rl", "horizontal-tb"):
+            raise ValueError("Invalid output text layout")
+        if writing_mode != "auto":
+            spine = pkg.find("{*}spine")
+            meta = pkg.find("{*}metadata")
+            if spine is None or meta is None:
+                raise ValueError("Missing EPUB spine or metadata")
+            spine.set("page-progression-direction", "rtl" if writing_mode == "vertical-rl" else "ltr")
+            for node in meta.findall("{*}meta"):
+                if node.get("name") == "primary-writing-mode":
+                    meta.remove(node)
+            ET.SubElement(meta, meta.tag.removesuffix("data"), {"name": "primary-writing-mode", "content": writing_mode})
+        preserve_scale = writing_mode != "auto" or any(
+            b"vertical-rl" in data or b"vertical-lr" in data or b"data-vertical-source" in data
+            for path,data in files.items() if path.endswith((".css",".xhtml",".html",".opf"))
+        )
         remaining=set();empty_docs=set()
         for name,tree in checked(trees.items()):
             before=stats.get('promotional_blocks_removed',0)
-            removed_images.update(reference(name,url) for url in clean_tree(tree,reader=reader,join=join,promotions=promotions,kept=kept,marker=marker,keep_fonts=keep_fonts,stats=stats) if url)
+            removed_images.update(reference(name,url) for url in clean_tree(tree,kfx=kfx,preserve_scale=preserve_scale,reader=reader,join=join,promotions=promotions,kept=kept,marker=marker,keep_fonts=keep_fonts,stats=stats) if url)
             body=tree.find('{*}body')
             if (body is not None and not text(body).strip() and not any(tag(n) in {'img','svg','math','table'} for n in body.iter())
                     and stats.get('promotional_blocks_removed',0)>before):empty_docs.add(name)
             for node in tree.iter():
                 for attr in ('src','href','{http://www.w3.org/1999/xlink}href'):
                     if node.get(attr):remaining.add(reference(name,node.get(attr)))
+            if writing_mode != "auto":
+                # Page progression is independent of inline Unicode text direction.
+                for root in (tree, body):
+                    if root is not None:
+                        inline = re.sub(r"(?i)(?:^|;)\s*(?:-(?:webkit|epub)-)?writing-mode\s*:[^;]*", "", root.get("style", ""))
+                        root.set("style", inline.rstrip("; ") + ";" + "".join(
+                            f"{prefix}writing-mode:{writing_mode} !important;"
+                            for prefix in ("-webkit-", "-epub-", "")))
             if reader:
                 head=tree.find('{*}head')
                 if head is not None:
                     style=ET.SubElement(head,'{'+XHTML+'}style');style.text=READER_CSS
+                    if writing_mode=="vertical-rl":
+                        style.text+="p{margin:0 0 0 .35em!important}p.verse{margin:0 .7em 0 .2em!important;text-indent:0!important}"
+                    elif writing_mode=="horizontal-tb":
+                        style.text+="p{margin:0 0 .35em!important;line-height:1.2!important}p.verse{margin:.7em 0 .2em!important;text-indent:0!important}"
             files[name]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
         metadata=pkg.find('{*}metadata')
         if metadata is None:raise ValueError(f'The EPUB package {package_path} is missing its metadata.')
@@ -675,12 +744,12 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
         for item in checked(items):
             path=reference(package_path,item.get('href'))
             if item.get('media-type')=='text/css' and path in files:
-                css=clean_css(files[path].decode('utf-8-sig'),reader,keep_fonts)
+                css=clean_css(files[path].decode('utf-8-sig'),reader,keep_fonts,kfx,preserve_scale)
                 files[path]=css.encode('utf-8')
                 for url in re.findall(r'url\([\s\'"]*([^\)\'"\s]+)',css):remaining.add(reference(path,url))
         for item in checked(items):
             path=reference(package_path,item.get('href'));font=PurePosixPath(path).suffix.lower() in FONT_EXT
-            if reader and not keep_fonts and font or path in removed_images-remaining and 'cover-image' not in item.get('properties','').split():
+            if (reader or kfx) and not keep_fonts and font or path in removed_images-remaining and 'cover-image' not in item.get('properties','').split():
                 manifest.remove(item);files.pop(path,None)
                 if font:stats['fonts_removed']=stats.get('fonts_removed',0)+1
         if empty_docs:
@@ -715,7 +784,7 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
                 for item in list(guide):
                     if reference(package_path,item.get('href','')) in empty_docs:guide.remove(item)
             stats['promotional_documents_removed']=len(empty_docs)
-        if 'META-INF/encryption.xml' in files and reader and not keep_fonts:
+        if 'META-INF/encryption.xml' in files and (reader or kfx) and not keep_fonts:
             encrypted=ET.fromstring(files['META-INF/encryption.xml'])
             for node in list(encrypted):
                 ref=node.find('.//{*}CipherReference')

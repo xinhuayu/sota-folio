@@ -100,6 +100,8 @@ pub struct Metadata {
     /// Right-to-left books (Arabic, Hebrew, vertical Japanese) lose their
     /// reading order without it.
     pub page_progression_direction: Option<String>,
+    /// Top-to-bottom lines with columns advancing right to left.
+    pub vertical_rl: bool,
 }
 
 impl Metadata {

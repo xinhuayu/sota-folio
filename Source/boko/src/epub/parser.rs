@@ -221,6 +221,9 @@ impl OpfParser {
 
     /// Begin reading an EPUB3 `<meta property="...">` element with text content.
     fn start_meta(&mut self, e: &BytesStart) -> io::Result<()> {
+        if attr(e, b"name")?.as_deref() == Some("primary-writing-mode") {
+            self.metadata.vertical_rl = attr(e, b"content")?.as_deref() == Some("vertical-rl");
+        }
         self.in_meta = true;
         self.buf_text.clear();
         self.meta_property = attr(e, b"property")?;
@@ -274,6 +277,9 @@ impl OpfParser {
     /// Parse a self-closing `<meta/>`: EPUB2 style (name/content) and EPUB3
     /// empty meta with a content attribute.
     fn parse_empty_meta(&mut self, e: &BytesStart) -> io::Result<()> {
+        if attr(e, b"name")?.as_deref() == Some("primary-writing-mode") {
+            self.metadata.vertical_rl = attr(e, b"content")?.as_deref() == Some("vertical-rl");
+        }
         let is_cover = e
             .attributes()
             .flatten()

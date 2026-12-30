@@ -8,6 +8,8 @@ def convert_book(source,destination,config=None,force=False,*,defer_report=False
  src,dest=Path(source).resolve(),Path(destination).resolve();cfg=dict(config or {})
  kfx_cleanup = src.suffix.lower()==dest.suffix.lower()=='.kfx' and cfg.get('clean_kfx_notes')
  if not kfx_cleanup and src.suffix.lower() not in {'.pdf','.epub','.mobi','.azw3','.azw','.prc','.docx','.txt','.md','.markdown','.html','.htm'}:raise ValueError('Unsupported source format. Choose PDF, EPUB, MOBI/KF8, DOCX, TXT, Markdown or HTML.')
+ if cfg.get("writing_mode","auto")!="auto" and (src.suffix.lower()==".kfx" or dest.suffix.lower() not in {".epub",".kfx"}):
+  raise ValueError("Choose EPUB or KFX output and a reflowable source or PDF for layout conversion.")
  if src==dest or dest.exists() and src.samefile(dest):raise ValueError('Keep the source book; choose a separate output filename.')
  if dest.suffix.lower() not in {'.epub','.azw3','.kfx','.html','.htm','.md','.markdown'}:raise ValueError('Choose EPUB, AZW3, KFX, HTML or Markdown output.')
  report={'source':str(src),'destination':str(dest),'preflight':{'issues':[]},'repairs':[]}
@@ -81,7 +83,7 @@ def _convert_book(src,dest,cfg,force,report):
   elif src.suffix.lower()=='.pdf':
    from sota_folio.pdf.converter import FIELDS
    report.update(convert(src,raw,{k:v for k,v in cfg.items() if k in FIELDS}))
-  elif src.suffix.lower() in {'.mobi','.azw3','.azw','.prc'}:report.update(convert_mobi(src,raw,remove_watermark=False))
+  elif src.suffix.lower() in {'.mobi','.azw3','.azw','.prc'}:report.update(convert_mobi(src,raw,remove_watermark=False,optimize_images=cfg.get("optimize_images",True)))
   else:report.update(write_document_epub(src,raw,promotions=cfg.get('remove_watermark',True)))
   if cfg.get('equation_review') and src.suffix.lower()=='.epub' and dest.suffix.lower()=='.kfx':
    from sota_folio.convert.kfx.equations import apply_review
@@ -93,9 +95,12 @@ def _convert_book(src,dest,cfg,force,report):
   kept=set()
   if src.suffix.lower()=='.pdf':
    kept={''.join(s[1].split()).casefold() for s in cfg.get('keep_marks',()) if len(s)>1 and s[0]=='text'}
-  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,source_sections=expected,author_ocr=cfg.get("ocr")!="off",simplify_chinese=cfg.get('simplify_chinese') is True,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  if src.suffix.lower()=='.pdf' and report.get('ocr_details',{}).get('vertical_pages'):
+   if cfg.get('writing_mode','auto')=='auto' and dest.suffix.lower() in {'.epub','.kfx'}:
+    cfg['writing_mode']='horizontal-tb'
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,keep_embedded_fonts=cfg.get("keep_embedded_fonts",False),source_sections=expected,writing_mode=cfg.get("writing_mode","auto") if dest.suffix.lower() in {".epub",".kfx"} else "auto",author_ocr=cfg.get("ocr")!="off",simplify_chinese=cfg.get('simplify_chinese') is True,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
-  for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,0)+value
+  for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,[] if isinstance(value,list) else 0)+value
   report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))
   report['repairs'].extend(cleaned.get('repairs', []))
   if cfg.get('jpeg_compatibility',False):
@@ -143,7 +148,15 @@ def _convert_book(src,dest,cfg,force,report):
   elif dest.suffix.lower()=='.kfx':
    from sota_folio.convert.kfx.writer import write_kfx
    default_gray = not any(cfg.get(k) for k in ("kfx_high_quality_images","kfx_adaptive_ink","jpeg_compatibility")) and cfg.get("optimize_images",True)
-   report['validation']=write_kfx(clean,output,work,high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",default_gray),keep_color_cover=cfg.get("keep_color_cover","kfx_grayscale" not in cfg),adaptive_ink=cfg.get("kfx_adaptive_ink",False),fit_screen=cfg.get("kfx_fit_screen",False),extra_lossless=cfg.get("kfx_extra_lossless",False),standard_jpegs=cfg.get("kfx_standard_jpegs",cfg.get("optimize_images",True)))
+   report['validation']=write_kfx(clean,output,work,keep_embedded_fonts=cfg.get("keep_embedded_fonts",False),high_quality_images=cfg.get("kfx_high_quality_images",False),grayscale=cfg.get("kfx_grayscale",default_gray),keep_color_cover=cfg.get("keep_color_cover","kfx_grayscale" not in cfg),adaptive_ink=cfg.get("kfx_adaptive_ink",False),fit_screen=cfg.get("kfx_fit_screen",False),extra_lossless=cfg.get("kfx_extra_lossless",False),standard_jpegs=cfg.get("kfx_standard_jpegs",cfg.get("optimize_images",True)))
+   mode=cfg.get("writing_mode","auto")
+   if mode!="auto":
+    from sota_folio.convert.kfx.writer import _run
+    fields=dict(line.split(":",1) for line in _run("kfx-dump","-f","document",output).splitlines() if ":" in line)
+    direction="rtl" if mode=="vertical-rl" else "ltr"
+    if fields.get("writing_mode","").strip()!=mode.replace("-","_") or fields.get("direction","").strip()!=direction:
+     raise ValueError("Boko did not preserve the requested KFX text layout.")
+    report["validation"]["writing_mode"]=mode
    report['warnings'].extend(report['validation'].get('metadata_warnings', []))
    report['warnings'].extend(report['validation'].get('image_warnings', []))
    if warning:=report['validation'].get('cover_warning'):
@@ -186,15 +199,28 @@ def main():
     parser.add_argument('input')
     parser.add_argument('output')
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--keep-embedded-fonts', action='store_true', help='Retain publisher fonts in KFX')
     parser.add_argument('--keep-reader-styles', action='store_true')
     parser.add_argument('--no-promotion-cleanup', action='store_true')
     parser.add_argument('--no-paragraph-joining', action='store_true')
+    parser.add_argument("--writing-mode", choices=("auto","vertical-rl","horizontal-tb"), default="auto")
+    parser.add_argument("--text-direction", choices=("auto","vertical","horizontal"), default="auto")
+    parser.add_argument("--simplify-chinese", action="store_true")
+    parser.add_argument("--paddle", action="store_true", help="Use local PaddleOCR on PDF scans")
+    parser.add_argument("--force-ocr", action="store_true")
+    parser.add_argument("--ocr-language", choices=("zh-TW","zh-Hans-CN","en-US"))
     args = parser.parse_args()
     config = {
+        'writing_mode': args.writing_mode,
         'reader_formatting': not args.keep_reader_styles,
+        'keep_embedded_fonts': args.keep_embedded_fonts,
         'remove_watermark': not args.no_promotion_cleanup,
         'join_broken_paragraphs': not args.no_paragraph_joining,
     }
+    config.update(text_direction=args.text_direction, simplify_chinese=args.simplify_chinese)
+    if args.paddle: config["ocr_engine"]="paddle"
+    if args.force_ocr: config["ocr"]="force"
+    if args.ocr_language: config["ocr_language"]=args.ocr_language
     print(json.dumps(convert_book(args.input, args.output, config, args.force),
                      ensure_ascii=False, indent=2))
 

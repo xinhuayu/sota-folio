@@ -68,7 +68,7 @@ class Rich(str):
         return value
 
 
-TAGS = ("a", "strong", "em", "sup", "sub", "icon")
+TAGS = ("a", "strong", "em", "u", "cite", "sup", "sub", "icon")
 
 
 def _marks(text):

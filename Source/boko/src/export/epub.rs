@@ -386,6 +386,9 @@ impl EpubExporter {
         zip.start_file("OEBPS/style.css", deflated)
             .map_err(io_error)?;
         zip.write_all(content.css.as_bytes())?;
+        if book.metadata().vertical_rl {
+            zip.write_all(b"\nhtml,body{-webkit-writing-mode:vertical-rl;writing-mode:vertical-rl;}")?;
+        }
 
         // 7. Write synthesized chapters
         for (i, chapter) in content.chapters.iter().enumerate() {
@@ -706,6 +709,9 @@ fn generate_opf(
         ));
     }
 
+    if metadata.vertical_rl {
+        opf.push_str("    <meta name=\"primary-writing-mode\" content=\"vertical-rl\"/>\n");
+    }
     opf.push_str("  </metadata>\n");
 
     // Manifest

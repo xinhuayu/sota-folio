@@ -398,7 +398,46 @@ def _library_warnings(expected, metadata):
     return warnings
 
 
-def write_kfx(source, destination, work, *, high_quality_images=False, grayscale=False, adaptive_ink=False, keep_color_cover=False, fit_screen=False, standard_jpegs=False, extra_lossless=False):
+def clear_generated_families(path):
+    """Remove font-family defaults synthesized by the writer, e.g. for preformatted text."""
+    from sota_folio.kindle.kfx_repair import _container, _rewrite, _sized, PREFIX, _var_uint
+    data = path.read_bytes()
+    edits = {}
+    for index, entry in enumerate(_container(data)[2]):
+        if entry.kind not in (157, 538):
+            continue
+        start = entry.start + len(PREFIX)
+        record = data[start:start + entry.length - len(PREFIX)]
+        size = record[4] & 15
+        size, pos = _var_uint(record, 5) if size == 14 else (size, 5)
+        if record[4] >> 4 != 13 or pos + size != len(record):
+            raise ValueError("Unexpected KFX style structure.")
+        original_size = size
+        body = bytearray()
+        while pos < len(record):
+            begin = pos
+            key, pos = _var_uint(record, pos)
+            kind, size = divmod(record[pos], 16)
+            pos += 1
+            if size == 14:
+                size, pos = _var_uint(record, pos)
+            elif size == 15 or kind == 1:
+                size = 0
+            pos += size
+            if pos > len(record):
+                raise ValueError("Truncated KFX style field.")
+            if key != 11:
+                body.extend(record[begin:pos])
+        if len(body) != original_size:
+            edits[index] = record[:4] + _sized(222, bytes(body))
+    if edits:
+        path.write_bytes(_rewrite(data, edits))
+    return len(edits)
+
+
+
+
+def write_kfx(source, destination, work, *, keep_embedded_fonts=False, high_quality_images=False, grayscale=False, adaptive_ink=False, keep_color_cover=False, fit_screen=False, standard_jpegs=False, extra_lossless=False):
     from PIL import Image
 
     prepared = work / "kfx-source.epub"
@@ -445,6 +484,8 @@ def write_kfx(source, destination, work, *, high_quality_images=False, grayscale
                     prepared = retry_source
                     generated, details, actual_entries, missing = retry_book, retry_details, retry_entries, retry_missing
                     link_warnings = retry_warnings
+    if not keep_embedded_fonts:
+        clear_generated_families(generated)
     result = {
         "status": "passed", "format": "KFX", "drm_scheme": 0, "sections": len(details["spine"]),
         "contents_entries": len(actual_entries), "missing_contents_entries": list(missing.elements()),

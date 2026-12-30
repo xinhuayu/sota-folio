@@ -489,7 +489,7 @@ pub fn normalize_book_math(book: &Book, math_form: MathForm) -> crate::Result<No
         if !lang.is_empty() {
             attrs = format!(" xml:lang=\"{lang}\" lang=\"{lang}\"");
         }
-        if meta.is_rtl() {
+        if meta.is_rtl() && !meta.vertical_rl {
             attrs.push_str(" dir=\"rtl\"");
         }
         attrs

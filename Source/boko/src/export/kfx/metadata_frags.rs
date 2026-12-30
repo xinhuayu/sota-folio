@@ -298,7 +298,11 @@ pub(super) fn build_document_data_fragment(ctx: &ExportContext) -> KfxFragment {
         ),
         (
             KfxSymbol::WritingMode as u64,
-            IonValue::Symbol(KfxSymbol::HorizontalTb as u64),
+            IonValue::Symbol((if ctx.vertical_rl {
+                KfxSymbol::VerticalRl
+            } else {
+                KfxSymbol::HorizontalTb
+            }) as u64),
         ),
         (
             KfxSymbol::Selection as u64,

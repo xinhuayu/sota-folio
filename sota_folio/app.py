@@ -818,6 +818,9 @@ class App:
             choice("language", {name: name for name in model.LANGUAGES})
             label("Text direction in PDF")
             choice("text_direction", model.TEXT_DIRECTIONS)
+        if self.suffix in {".epub", ".kfx"} and book.path.suffix.lower() != ".kfx":
+            label("Output text layout")
+            choice("writing_mode", model.WRITING_MODES)
         label("Pictures")
         choice("pictures", {name: value for name, value in model.PICTURES.items()
                             if self.suffix == ".kfx" or value not in model.KFX_PICTURES})
@@ -853,6 +856,8 @@ class App:
             if book.path.suffix.lower() != ".kfx":
                 tick("simplify_chinese", "Convert Traditional Chinese to Simplified")
             tick("reader_formatting", "Use reader formatting")
+            if self.suffix == ".kfx" and book.path.suffix.lower() != ".kfx":
+                tick("keep_embedded_fonts", "Keep embedded fonts and publisher typefaces")
             tick("join_paragraphs", "Join broken words and paragraphs")
             tick("remove_ads", "Remove ads, download stamps and watermarks")
             if book.is_pdf or book.path.suffix.lower() == ".epub":

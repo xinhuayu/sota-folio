@@ -256,6 +256,12 @@ def prepare(page, rows, stats):
     for i, row in enumerate(rows):
         row["order_y"] = i
         row["size"] = row["right"] - row["x"]
+        row["vertical_pitch"] = max(1, pitch)
+        row["vertical_indent"] = (row["y"]-top)/row["vertical_pitch"]
+        row["continuing_indent"] = any(
+            abs(other["y"]-row["y"]) < pitch*.65 and other["bottom"] >= bottom-pitch*1.6
+            for other in rows[i+1:i+3]
+        )
         row["vertical_start"] = (
             row["y"] > top + pitch * 1.2
             or bool(
@@ -302,6 +308,19 @@ def prepare(page, rows, stats):
                 stats["vertical_marks_added"] = (
                     stats.get("vertical_marks_added", 0) + len(restored) - len(original)
                 )
+        if row.get("print_spans"):
+            chars = lambda text: [(i,c) for i,c in enumerate(text) if c.isalnum()]
+            old, new = chars(row["print_source"]), chars(row["text"])
+            if len(old)==len(new) and all(a[1]==b[1] for a,b in zip(old,new)):
+                positions = {x[0]:y[0] for x,y in zip(old,new)}
+                marks=[]
+                for i,j,tag in row["print_spans"]:
+                    if i not in positions or j-1 not in positions:
+                        continue
+                    marks.append((positions[i],positions[j-1]+1,tag))
+                    key="vertical_large_runs" if tag=="strong" else "vertical_side_marks"
+                    stats[key]=stats.get(key,0)+1
+                row.update(side_marks=marks,marked_source=row["text"])
         previous = row
     return rows
 
@@ -551,3 +570,44 @@ def contents_pages(headings, selected, pages, key):
                 break
             result.add(number)
     return result
+
+
+def marked_text(row, text):
+    from .text import Rich
+    marks = row.get("side_marks")
+    if not marks or row.get("marked_source") != text or getattr(text,"marks",None):
+        return text
+    return Rich(text, [(i,j,tag,None) for i,j,tag in marks])
+
+
+def paragraph_start(previous, row, page, stats):
+    """A block indent may continue through many columns and across a page turn."""
+    if not previous or not previous.get("vertical") or page-previous["page"]>1:
+        return True
+    prev = previous["row"]
+    text = row["text"].strip()
+    if not text:
+        return True
+    same = page==previous["page"]
+    pitch = row["vertical_pitch"]
+    same_track = same and abs(row["x"]-prev["x"]) < .5*pitch
+    if re.match(r'^[○〇◎●](?![〇一二三四五六七八九十])|^第[一二三四五六七八九十百\d]+[章節节卷篇]', text):
+        return True
+    if text[0] in '。，、；？！：」』）》】' and not (same_track and row["y"]-prev["bottom"]>pitch*2):
+        return False
+    if same_track:
+        return row["y"] - prev["bottom"] > pitch*1.25
+    if previous["short"]:
+        return True
+    if not same:
+        # Printed margins may shift on the facing leaf. Use relative indentation.
+        start = row["vertical_indent"] >= 1.25 and not row["continuing_indent"]
+    else:
+        start = row["y"]-prev["y"] > pitch*1.2
+        if row["y"] < prev["y"]-pitch*1.2 and prev["vertical_indent"]>3.8:
+            start = True
+    if row["vertical_start"] and not start:
+        stats["vertical_indent_joins"] = stats.get("vertical_indent_joins",0)+1
+    if not same and not start:
+        stats["vertical_page_joins"] = stats.get("vertical_page_joins",0)+1
+    return start

@@ -19,6 +19,7 @@ FORMATS = {
     "Markdown": ".md",
 }
 KINDLE_COPY = {".kfx", ".azw3", ".epub"}
+WRITING_MODES = {"Default": "auto", "Horizontal": "horizontal-tb", "Vertical (right to left)": "vertical-rl"}
 TEXT_DIRECTIONS = {"Auto": "auto", "Vertical Chinese": "vertical", "Horizontal": "horizontal"}
 ENGINES = {
     "Choose for me": "auto",
@@ -42,6 +43,7 @@ class Settings:
     last_page: str = ""
     ocr_start: str = ""
     language: str = "Auto"
+    writing_mode: str = "auto"
     simplify_chinese: bool = False
     text_direction: str = "auto"
     filename: str = ""
@@ -51,6 +53,7 @@ class Settings:
     fit_screen: bool = True
     extra_lossless: bool = False
     reader_formatting: bool = True
+    keep_embedded_fonts: bool = False
     join_paragraphs: bool = True
     remove_footnotes: bool = False
     remove_ads: bool = True
@@ -78,6 +81,8 @@ def settings_from(values):
         if type(value) is not type(getattr(Settings, name)):
             continue
         if name == "pictures" and value not in PICTURES.values():
+            continue
+        if name == "writing_mode" and value not in WRITING_MODES.values():
             continue
         if name == "engine" and value not in ENGINES.values():
             continue
@@ -251,8 +256,10 @@ def conversion_config(book, suffix, *, text_compression="palmdoc"):
         "azw3_text_compression": text_compression,
         "remove_watermark": s.remove_ads,
         "exact_watermark": s.exact_watermark.strip(),
+        "writing_mode": s.writing_mode if suffix in {".epub", ".kfx"} else "auto",
         "simplify_chinese": s.simplify_chinese,
         "reader_formatting": s.reader_formatting,
+        "keep_embedded_fonts": s.keep_embedded_fonts,
         "join_broken_paragraphs": s.join_paragraphs,
         "jpeg_compatibility": pictures == "jpeg",
         "kfx_high_quality_images": pictures == "kfx_jpeg",

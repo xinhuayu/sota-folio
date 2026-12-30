@@ -248,6 +248,11 @@ class Reader:
             if len(alternatives.get(i, ())) >= 3:
                 rows[-1]["alternatives"] = alternatives[i]
         rows.sort(key=lambda row: (row["y"], row["x"]))
+        from .vertical_type import annotate
+        try:
+            annotate(rows,image)
+        except (ValueError, IndexError, ArithmeticError, cv2.error):
+            stats["vertical_type_skipped"]=1
         return dict(rows=rows, stats=stats)
 
 

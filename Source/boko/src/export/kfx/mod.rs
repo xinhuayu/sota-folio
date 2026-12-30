@@ -87,7 +87,8 @@ fn build_kfx_container(book: &Book) -> crate::Result<(Vec<u8>, Vec<String>)> {
     let meta = book.metadata();
     let container_id = generate_container_id(&format!("{}\n{}", meta.identifier, meta.title));
     let mut ctx = ExportContext::new();
-    ctx.rtl = meta.is_rtl();
+    ctx.vertical_rl = meta.vertical_rl;
+    ctx.rtl = meta.vertical_rl || meta.is_rtl();
 
     // ========================================================================
     // PASS 1: SURVEY (Read-Only / State Accumulation)

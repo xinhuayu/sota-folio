@@ -667,6 +667,7 @@ pub struct ExportContext {
     /// The book reads right-to-left (`Metadata::is_rtl`): the document
     /// direction, and what content without its own direction inherits.
     pub rtl: bool,
+    pub vertical_rl: bool,
 
     /// Fragment ID generator (starts at `IdGenerator::FRAGMENT_MIN_ID`, 866).
     pub fragment_ids: IdGenerator,
@@ -887,6 +888,7 @@ impl ExportContext {
         Self {
             symbols,
             rtl: false,
+            vertical_rl: false,
             fragment_ids: IdGenerator::new(),
             resource_registry: ResourceRegistry::new(),
             section_ids: Vec::new(),

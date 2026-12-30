@@ -553,11 +553,14 @@ impl KfxImporter {
             .copied()
             && let Ok(elem) = self.parse_entity_ion(loc)
             && let Some(fields) = elem.as_struct()
-            && let Some(dir) =
-                get_field(fields, sym!(Direction)).and_then(|v| self.get_symbol_text(v))
-            && matches!(dir, "ltr" | "rtl")
         {
-            self.metadata.page_progression_direction = Some(dir.to_string());
+            self.metadata.vertical_rl = get_field(fields, sym!(WritingMode))
+                .and_then(|v| self.get_symbol_text(v)) == Some("vertical_rl");
+            if let Some(dir @ ("ltr" | "rtl")) =
+                get_field(fields, sym!(Direction)).and_then(|v| self.get_symbol_text(v))
+            {
+                self.metadata.page_progression_direction = Some(dir.to_string());
+            }
         }
 
         Ok(())

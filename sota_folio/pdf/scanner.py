@@ -234,6 +234,8 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
                 try:
                     result = json.loads((output / f"{p}.json").read_text("utf8"))
                     counters = result["stats"]
+                    if counters.get("vertical_type_skipped"):
+                        _record(stats, "vertical_type_skipped", p)
                     lines = []
                     for row in result["rows"]:
                         coords = line_position(row, scales[p])
@@ -242,6 +244,8 @@ def _paddle_pages(doc, pages, minimum, clean_background, stats):
                             continue
                         lines.append(dict(text=row["text"].strip().translate(PRINT_LETTERS), **coords,
                                           size=coords["bottom"] - coords["y"], words=[]))
+                        if row.get("print_spans"):
+                            lines[-1].update(print_spans=row["print_spans"],print_source=row["print_source"])
                         if row.get("upright"):
                             lines[-1]["upright"] = row["upright"]
                         if row.get("alternatives"):

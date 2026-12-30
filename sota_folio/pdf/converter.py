@@ -3753,6 +3753,13 @@ def _write_pdf_epub(src, working, output, cfg):
                 if inferred:
                     title = book
                 title = re.sub(r"^【精排】|\s*[(（](?:独立作者|[^()（）]*(?:书系|丛书[^()（）]*文库)|献给[^()（）]{20,})[)）]$", "", title).strip() or title
+        from sota_folio.authors import pdf_credit, unknown
+        credit = None
+        if start_page == 1 and not cfg.get("author") and unknown(author):
+            recovered, evidence = pdf_credit(doc, title, source_stem(src), cfg.get("_ocr_lines"))
+            if recovered:
+                author = recovered
+                credit = dict(author=author, evidence=evidence)
         author_repaired = bool(source_author and not cfg.get("author", "").strip() and author != source_author)
         first_page = doc[start_page - 1]
         scale = min(2.5, 1000 / max(first_page.rect.width, first_page.rect.height))
@@ -3886,6 +3893,7 @@ def _write_pdf_epub(src, working, output, cfg):
         "characters": character_count,
         "images": len(assets),
         "bookmark_repairs": bookmark_repairs,
+        "author_recovery": credit,
         "dedicated_pdf_cover": cover_only,
         "download_lines_removed": cfg.get("_removed_notices", {}),
         "removed_notice_text": cfg.get("_removed_notice_text", {}),

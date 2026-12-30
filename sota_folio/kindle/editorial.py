@@ -60,6 +60,10 @@ def apply_metadata(package, docs, row, changed):
     meta = package.find("{*}metadata")
     old = row["title"]
     row.update(row["correction"])
+    if old == row["title"] and len(meta.findall("{*}creator")) <= 1:
+        from sota_folio.authors import set_author
+        set_author(meta, row["author"])
+        return
     meta.find("{*}title").text = row["title"]
     creators = meta.findall("{*}creator")
     creators[0].text = row["author"]

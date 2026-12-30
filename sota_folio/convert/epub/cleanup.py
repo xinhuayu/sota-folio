@@ -527,7 +527,7 @@ def repair_symbols(tree, path, stats, warnings):
         warnings.append(f'{path}: marked {count} unknown symbol(s) with □. Check against the source ({codes}).')
 
 
-def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,kept=(),marker=""):
+def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,reader=True,join=True,promotions=True,optimize_images=True,portable_symbols=False,kfx=False,fallback_title=None,author_ocr=True,kept=(),marker=""):
     from sota_folio.files import staged_book
     from sota_folio.convert.epub.structure import validate_epub
     src,dest=Path(source).resolve(),Path(destination).resolve()
@@ -652,6 +652,21 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
                 person.text = decode_library_field(raw, 'Unknown')
                 stats['library_authors_repaired'] = stats.get('library_authors_repaired', 0) + 1
                 warnings.append('Repaired encoded author metadata. Verify it against the title page.')
+        from sota_folio.authors import pictures, recover, set_author, unknown
+        credit = None
+        if unknown(creator.text):
+            paths = {i.get('id'): reference(package_path, i.get('href','')) for i in items}
+            order = [paths.get(ref.get('idref')) for ref in pkg.findall('{*}spine/{*}itemref')]
+            pages = [(n, trees[n].find('{*}body')) for n in order if n in trees]
+            pages = [(n, body) for n, body in pages if body is not None]
+            name, evidence = recover(metadata, pages, fallback_title or src.stem,
+                (lambda: pictures(pkg, pages, paths, reference, files.__getitem__)) if author_ocr else None)
+            if name:
+                set_author(metadata, name)
+                credit = dict(kind='author_recovered', author=name, evidence=evidence)
+                stats['library_authors_repaired'] = 1
+            elif evidence:
+                warnings.append(evidence)
         if promotions and title is not None and title.text:
             short = collection_title(title.text, creator.text)
             if short != title.text:
@@ -783,6 +798,8 @@ def clean_epub(source,destination,*,source_sections=None,simplify_chinese=False,
         if repaired_links:
             stats['broken_links_repaired'] = len(repaired_links)
             warnings.append(f'Handled {len(repaired_links)} broken internal link(s). See the conversion report for each change.')
+        if credit:
+            repairs.append(credit)
         files[package_path]=ET.tostring(pkg,encoding='utf-8',xml_declaration=True)
     with staged_book(dest,False,warnings) as output:
         with ZipFile(output,'w',compression=ZIP_DEFLATED) as z:

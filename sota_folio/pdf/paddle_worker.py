@@ -242,7 +242,7 @@ class Reader:
                 continue
             x, y = box.min(axis=0).tolist()
             right, bottom = box.max(axis=0).tolist()
-            rows.append(dict(text=text, x=x, y=y, right=right, bottom=bottom))
+            rows.append(dict(text=text, confidence=confidence, x=x, y=y, right=right, bottom=bottom))
             if i in upright_votes:
                 rows[-1]["upright"] = upright_votes[i]
             if len(alternatives.get(i, ())) >= 3:

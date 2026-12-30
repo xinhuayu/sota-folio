@@ -168,6 +168,19 @@ def _epub(path, row, imported=False, output=None, allowed_hosts=()):
             evidence.add(3,"Broken markup interrupts a resource")
 
         editorial.inspect(plan, [items.get(ref.get("idref")) for ref in spine], meta, row)
+        from sota_folio.authors import recover, pictures, unknown
+        if row.get("format") in ("EPUB", "KFX", "AZW3") and unknown(row["author"]) and not row.get("correction"):
+            row["unknown_author"] = True
+            order = [items.get(ref.get("idref")) for ref in spine]
+            pages = [(n, docs[n].find("{*}body")) for n in order if n in docs]
+            pages = [(n, b) for n, b in pages if b is not None]
+            name, credit_source = recover(meta, pages, Path(row["path"]).stem, lambda: pictures(
+                package, pages, items, lambda n,h: resolve(n,h)[0], z.read))
+            if name:
+                row["correction"] = dict(title=row["title"], author=name)
+                row["editorial"].insert(0, f"Author from {credit_source} · {name}")
+            elif credit_source:
+                row["cautions"].append(credit_source)
         mended.update(plan.edited)
         for name, tree in checked(docs.items()):
             fallback = set()
@@ -283,6 +296,12 @@ def _pdf(path, row):
             row["issues"].append("PDF required structural recovery.")
         row.update(sections=len(doc), title=doc.metadata.get("title") or row["title"],
                    author=doc.metadata.get("author") or "")
+        from sota_folio.authors import unknown, pdf_credit
+        if unknown(row["author"]):
+            name, evidence = pdf_credit(doc, row["title"], Path(row["path"]).stem)
+            row["unknown_author"] = True
+            if name or evidence:
+                row["cautions"] = [f"PDF author · {name} ({evidence})" if name else evidence]
         seen = set()
         for page in checked(doc):
             page.get_displaylist()
@@ -516,6 +535,8 @@ def category(row):
 
 
 def duplicates(rows):
+    from sota_folio.authors import unknown
+
     def key(text):
         return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())
     hashes, titles, identifiers = {}, {}, {}
@@ -529,7 +550,7 @@ def duplicates(rows):
         title = re.sub(r"[（(【][^（(【]*(?:联袂推荐|重磅推荐|诚意推荐|联合推荐).*$",
                        "", row["title"], flags=re.S)
         title, author = key(title), key(row["author"])
-        if title and author and author != "unknown":
+        if title and author and not unknown(row["author"]):
             titles.setdefault((title, author), []).append(row)
         if row.get("correction"):
             pair = tuple(key(row["correction"][field]) for field in ("title", "author"))

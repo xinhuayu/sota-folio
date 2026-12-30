@@ -24,6 +24,7 @@ FILTERS = {
     "Minor warnings": lambda r: r["severity"] == "Minor",
     "Needs checking": lambda r: r["severity"] == "Check",
     "Repairable": lambda r: r.get("eligible"),
+    "Unknown authors": lambda r: r.get("unknown_author"),
     "Optional fixes": lambda r: r.get("eligible") and r.get("optional"),
     "Repair results": lambda r: r.get("result"),
     "Review": lambda r: r["severity"] in ("Problem","Check"),
@@ -73,7 +74,7 @@ class AuditTab(ttk.Frame):
         self.mode.bind("<<ComboboxSelected>>", self.refresh)
         self.fix = ttk.Button(line, text="Repair & replace…", command=self.repair_books, state="disabled")
         self.fix.pack(side="right")
-        ttk.Label(line, text="Select optional fixes individually. Bulk repair skips them.").pack(side="left")
+        ttk.Label(line, text="Select optional fixes or filter by Unknown authors for batch credit repairs.").pack(side="left")
         cols = (("title", "Book", 152), ("format", "Type", 47), ("severity", "Severity", 69),
                 ("links", "Links", 43), ("images", "Images", 52), ("duplicate", "Duplicate", 68),
                 ("size", "Size", 70), ("saved", "Potential saving", 95))
@@ -209,7 +210,10 @@ class AuditTab(ttk.Frame):
                 lines.extend(r.get("editorial", []))
             if r.get("eligible"):
                 if r.get("optional"):
-                    lines.append("Optional · skipped in bulk repairs unless explicitly selected.")
+                    if r.get("unknown_author") and r.get("metadata_only"):
+                        lines.append("Optional · included in the Unknown authors batch.")
+                    else:
+                        lines.append("Optional · skipped in bulk repairs unless explicitly selected.")
                 lines.append(r["plan"])
             elif r.get("secondary_only"):
                 lines.append("Check a front-matter shortcut or return link beside readable note text.")
@@ -235,7 +239,11 @@ class AuditTab(ttk.Frame):
             messagebox.showinfo("Audit", "No eligible books selected. Try the Repairable filter.", parent=self)
             return
         if not self.tree.selection():
-            batch = {p:r for p,r in batch.items() if not r.get("optional")}
+            if self.mode.get() == "Unknown authors":
+                batch = {p:r for p,r in batch.items() if r.get("correction") and
+                         r.get("metadata_only") and not r.get("hosts")}
+            else:
+                batch = {p:r for p,r in batch.items() if not r.get("optional")}
             if not batch:
                 messagebox.showinfo("Audit", "Select an optional repair explicitly to apply it.", parent=self)
                 return

@@ -127,7 +127,9 @@ class Plan:
              (row["editorial"] and not row.get("cosmetic"))))
         if self.inactive:
             row["editorial"].append(f"Keep {len(self.inactive)} missing note numbers as plain text")
-        if (row["format"] == "AZW3" and row["correction"] and not row["issues"]
+        if (row["correction"] and (row["format"] == "AZW3" or
+                (row["format"] == "KFX" and row["correction"]["title"] == row["title"]))
+                and not row["issues"]
                 and not mended and not self.changes and not self.remote and not self.inactive
                 and not {"META-INF/encryption.xml", "META-INF/signatures.xml"} & self.names):
             row["metadata_only"] = True
@@ -136,6 +138,9 @@ class Plan:
                 row["plan"] += " · existing resource warnings remain"
             return
         pending = self.changes or self.inactive or mended or self.remote or row["correction"]
+        if (row["format"] == "EPUB" and row["correction"] and not
+                (self.changes or self.inactive or mended or self.remote)):
+            row["metadata_only"] = True
         if self.secondary:
             row["secondary_only"] = not self.blocked and not pending
             self.blocked = True
@@ -258,7 +263,7 @@ def prepare(source, row, work, allowed_hosts=()):
     if source != epub and (preview["text_digest"] != after.get("text_digest") or
             any(preview[k] > after.get(k, 0) for k in ("artwork", "navigation", "internal_links"))):
         raise ValueError("Text or resource checks changed during rebuild. Original kept.")
-    if preview.get("metadata_only"):
+    if source != epub and preview.get("metadata_only"):
         if (after.get("correction") or any(after.get(k) != preview.get(k) for k in
                 ("issues","images","links","title","author","sections","text_digest","navigation","artwork","internal_links"))):
             raise ValueError("Metadata verification failed. Original kept.")

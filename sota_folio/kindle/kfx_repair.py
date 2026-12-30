@@ -95,6 +95,51 @@ def _rewrite(data, edits):
     return output
 
 
+def change_author(source, new, previous, author):
+    """Change only the creator field in the bundled writer's title metadata."""
+    def field(value):
+        v = value.encode("utf8")
+        string = bytes([128+len(v)])+v if len(v)<14 else _sized(142,v)
+        return _sized(222,b"\x03\xec\x86author\x02\xb3"+string)
+
+    data = source.read_bytes()
+    entries = _container(data)[2]
+    index, = [j for j,e in enumerate(entries) if e.kind == 490]
+    e = entries[index]
+    body = data[e.start+len(PREFIX):e.start+e.length]
+    marker = b"\x03\xef\x8e\x95kindle_title_metadata\x02\x82\xbe"
+    if body.count(marker)!=1 or body.count(b"\x03\xec\x86author\x02\xb3")>1:
+        raise ValueError("Ambiguous title metadata. Original kept.")
+    label = body.index(marker)
+    group = next((i for i in range(label-2,label-6,-1)
+                  if body[i]==222 and _var_uint(body,i+1)[1]==label),None)
+    if group is None:
+        raise ValueError("Unsupported title group.")
+    size, start = _var_uint(body,label+len(marker))
+    old = field(previous)
+    if body.count(old)==1:
+        at = body.index(old)
+    elif b"\x03\xec\x86author\x02\xb3" not in body:
+        old, at = b"", start+size
+    else:
+        raise ValueError("Creator changed. Original kept.")
+    if not start<=at<=start+size-len(old):
+        raise ValueError("Creator outside title metadata.")
+    updated = body[:at]+field(author)+body[at+len(old):]
+    for pos in (label+len(marker)-1,group,_var_uint(body,5)[1]+2,4):
+        length,begin = _var_uint(body,pos+1)
+        end = begin+length+len(updated)-len(body)
+        if body[pos] not in (190,222) or not begin<=at<=begin+length or end>len(updated):
+            raise ValueError("Invalid title metadata layout.")
+        updated = updated[:pos]+_sized(body[pos],updated[begin:end])+updated[end:]
+    new.write_bytes(_rewrite(data,{index:updated}))
+    before, after = inspect_kfx(source), inspect_kfx(new)
+    if (after["metadata"].get("authors") != [author] or
+            any(before[key]!=after[key] for key in ("spine","toc")) or
+            identifiers(source)!=identifiers(new)):
+        raise ValueError("Author or book identity verification failed.")
+
+
 def restore_opening(source, epub, new, row, meta):
     name = Path(row["opening_resource"]).name.encode()
     with ZipFile(epub) as z:
@@ -167,7 +212,10 @@ def prepare(source, row, work, allowed_hosts=()):
     _run("convert", "-q", source, epub)
     preview = dict(row, issues=[], images=[], links=[], plan="")
     audit._epub(epub, preview, imported=True, output=fixed, allowed_hosts=allowed_hosts)
-    if row["plan"] in (TITLE_PAGE, REUSE):
+    if preview.get("metadata_only") and preview["plan"] and preview["plan"] == row["plan"]:
+        change_author(source, new, preview["author"], preview["correction"]["author"])
+        preview.update(preview["correction"])
+    elif row["plan"] in (TITLE_PAGE, REUSE):
         preview["plan"] = row["plan"]
         restore_opening(source, epub, new, preview, original)
     else:
@@ -197,7 +245,12 @@ def prepare(source, row, work, allowed_hosts=()):
             not re.search(r'^bcContId:\s*"'+re.escape(original["asset_id"])+r'"\s*$', container, re.M)):
         raise ValueError("Kindle identity changed.")
     after = audit.inspect(new, row["path"])
-    if (after["severity"] != "Passed" or any(preview[k] != after.get(k) for k in
+    if preview.get("metadata_only"):
+        if after.get("correction") or any(after[k]!=preview[k] for k in ("issues","links","images")):
+            raise ValueError("Metadata repair changed the audit findings.")
+    elif after["severity"] != "Passed":
+        raise ValueError("KFX repair did not pass verification.")
+    if (any(preview[k] != after.get(k) for k in
             ("title", "author", "sections", "text_digest", "artwork", "navigation", "internal_links"))):
         raise ValueError("KFX verification failed. Original kept.")
     thumb = make_kindle_thumbnail(new, work)

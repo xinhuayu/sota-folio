@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.3.16
+# Sōta Folio 1.4.0
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -10,7 +10,12 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 [Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
 
-## What's new in 1.3
+## What's new in 1.4
+
+- **Author recovery.** Conversion checks for missing credits in the title, title page and copyright information. If needed, the bundled OCR reads the cover and opening images locally.
+- **Kindle audit.** The **Unknown authors** filter lists missing credits and shows the evidence for suggested names. You can repair verified author fields in a batch with backups and thumbnail checks.
+
+## Earlier changes in 1.3
 
 - **Kindle audit in 1.3.16.** Focus on problems that interrupt reading. The Review filter hides minor warnings, and the details and CSV show why each book was flagged.
 - **Text and notes in 1.3.15.** Review OCR errors, incorrect Chinese book credits and broken footnotes. Bulk repair skips optional changes unless you select those books.
@@ -156,13 +161,17 @@ Different books with matching names in one batch get distinct filenames. If an e
 
 ## Kindle audit
 
+Choose **Unknown authors** to review books with blank or placeholder credits such as Unknown, 未知 or 未知作者. Select individual rows or clear the selection to include all eligible metadata-only fixes in this filter. Choose **Repair & replace** and confirm the preview. The scan itself is read-only. Other filters continue to skip optional fixes in unselected batches.
+
+For supported KFX and AZW3 files, author-only repairs retain the book IDs and original reading content. Sōta verifies the backup and replacement, and checks the thumbnail against the embedded cover. Conflicting author credits require review. Protected books are skipped and existing PDF files get suggestions only.
+
 **Problems** highlights unreadable files, broken reading links, explicit missing passages, heavily damaged text and likely missing figures or tables. **Needs checking** keeps ambiguous images and uncertain OCR separate. **Minor warnings** includes cover shortcuts, decorative graphics and isolated punctuation. **Review** excludes minor warnings. Select a row for the reasons behind its rating. CSV exports keep the original findings.
 
-The most serious finding determines the rating. Optional fixes require explicit selection. Scanning cannot prove a book is complete or recover a missing passage without a source.
+The most serious finding determines the rating. Outside the author filter, optional fixes require explicit selection. Scanning cannot prove a book is complete or recover a missing passage without a source.
 
 Use **Text and notes** to review possible OCR gaps, endnote numbering, citation destinations and Chinese catalog metadata. The audit compares the title page with a separate catalog entry before proposing changes to a title or replacing translator credits in the author field. A supported AZW3 header can be corrected while leaving unrelated image warnings for later.
 
-**Repair & replace** previews changes. An unselected batch skips optional fixes such as doubled punctuation or turning a dead numbered footnote into plain text. Select the book explicitly to apply those fixes. Existing missing-note notices remain usable. Uncertain text is flagged for review. No missing prose is generated.
+**Repair & replace** previews changes. Outside the author filter, an unselected batch skips optional fixes such as doubled punctuation or turning a dead numbered footnote into plain text. Select the book explicitly to apply those fixes. Existing missing-note notices remain usable. Uncertain text is flagged for review. No missing prose is generated.
 
 Scanning stays offline. For EPUB, AZW3 and compatible standalone KFX files, **Repairable** previews supported link repairs and the number of linked illustrations or table images. Repair asks separately before downloading from res.weread.qq.com, staticcdn1-5.umiwi.com or upload.yunpub.cn. These hosts see the requested paths and your IP address. Decline to skip those books. Only recognized image paths are accepted over HTTPS, without redirects. The app checks decoding and size, embeds each URL once and rechecks the book. A server can change the picture behind a URL, so review important figures against your source.
 

@@ -76,11 +76,11 @@ def plan_kindle_names(stems, suffix, limit=FILENAME_LIMIT):
     return plan
 
 
-def available_output(folder, stem, suffix, *, label=""):
+def available_output(folder, stem, suffix, *, label="", reserved=()):
     limit = folder_filename_limit(folder)
     number = 1
     while True:
         dest = folder / book_filename(stem, suffix, label=label, number=number, limit=limit)
-        if not dest.exists() and not dest.is_symlink():
+        if dest not in reserved and not dest.exists() and not dest.is_symlink():
             return dest
         number += 1

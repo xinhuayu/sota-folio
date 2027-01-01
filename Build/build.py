@@ -33,7 +33,7 @@ TESTS = (
     "test_kindle_transfer", "test_image_quality", "test_review_fixes", "test_scan_headings", "test_book_recovery",
     "test_mobi_conversion", "test_kindle_replace", "test_pdf_layout", "test_aged_scans",
     "test_auto_references", "test_document_pipeline", "test_epub_jpeg", "test_kfx_linked_images", "test_kfx_fit_screen", "test_kfx_lossless", "test_azw3_fast_pictures",
-    "test_kindle_navigation", "test_ai_integrity", "test_ai_recovery", "test_runtime_security",
+    "test_parallel_books", "test_kindle_navigation", "test_ai_integrity", "test_ai_recovery", "test_runtime_security",
     "test_package_layout", "test_content_regressions", "test_browser_reader", "test_pdf_destinations",
 )
 ARCHIVES = (

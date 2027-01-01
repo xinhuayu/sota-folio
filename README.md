@@ -2,7 +2,7 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.5.1
+# Sōta Folio 1.6.0
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
@@ -10,7 +10,13 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 
 [Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
 
-## What's new in 1.5.1
+## What's new in 1.6
+
+- Convert up to four books at once. Auto starts up to two PDFs early and keeps the other slots available for EPUBs and other formats.
+- Choose Auto or a fixed limit of one, two or three books in Settings. The queue shows active, finished and waiting counts.
+- Kindle copies run one at a time. Stop after active books finish or cancel the remaining work.
+
+## Earlier changes in 1.5.1
 
 - KFX navigation checks recognize chapter labels repeated in notes and references. They also match chapter numbers, titles and dates split across opening lines. Incorrect destinations and missing anchors still trigger warnings.
 
@@ -55,7 +61,9 @@ Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into re
 3. Choose the output beside **Make**. Use **Kindle (KFX)** for the built-in Kindle reader or **EPUB** to edit the text or run an optional AI check. Choose a save folder and click **Convert**. By default the app saves new files beside the originals and numbers any conflicting names.
 4. Select the saved book. **Preview** opens the browser reader, **Show file** locates the output and **Details** shows what the converter checked. If you see **Please check**, use **Show page** or **Show pages** where available to compare the result with the original PDF.
 
-Conversion works offline without an API key. During a batch, **Stop after this book** finishes the current book. **Cancel** stops the current conversion and skips the rest of the queue. Completed files stay saved. A Kindle transfer already in progress finishes safely.
+Conversion works offline without an API key. Under **Settings → Books to convert at once**, **Auto** runs up to four books at once, including at most two PDFs. It starts PDFs early so long scans can run alongside other conversions. While two PDFs are active, EPUBs and other non-PDF books can start ahead of waiting PDFs. PDF inputs count as PDFs even if they have a text layer. Use **1**, **2**, or **3** for a fixed limit on the next batch. Choose **1** for memory-intensive scans.
+
+**Finish active books** or **Stop after this book** leaves waiting books for later. **Cancel** requests cancellation of all active conversions and skips the rest of the queue. Kindle copies run one at a time. Completed files stay saved. A Kindle transfer already in progress finishes safely.
 
 ## Sōta Folio in use
 

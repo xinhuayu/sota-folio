@@ -27,6 +27,7 @@ class Preferences:
     compact_azw3: bool = False
     backup_folder: str = field(default_factory=default_backup_folder)
     book_defaults: dict = field(default_factory=dict)
+    parallel_books: int = 0  # Auto allows four books, including up to two PDFs
 
 
 def load(path=None):
@@ -43,6 +44,8 @@ def load(path=None):
             setattr(chosen, name, values[name])
     if chosen.output_format not in FORMATS:
         chosen.output_format = Preferences.output_format
+    if chosen.parallel_books not in (0, 1, 2, 3):
+        chosen.parallel_books = Preferences.parallel_books
     return chosen
 
 

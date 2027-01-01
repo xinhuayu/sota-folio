@@ -21,7 +21,7 @@ from sota_folio import preferences as stored
 from sota_folio.books import result_state
 from sota_folio.drop import INPUTS, install as install_drop, split_drop
 from sota_folio.filenames import available_output, folder_filename_limit, plan_kindle_names
-from sota_folio.jobs import Background, Job, early_watermarks, inspect_pdf, mark_pictures, page_comparison
+from sota_folio.jobs import Background, Job, isolated_conversion, early_watermarks, inspect_pdf, mark_pictures, page_comparison
 from sota_folio.paths import LOGO_PATH
 from sota_folio.reader.server import BrowserReader, EXTENSIONS as READER_FORMATS
 from sota_folio.summary import conversion_summary
@@ -35,6 +35,8 @@ GUIDE = """Convert
 Add books or drop them anywhere in the window. Select a book to see its settings. Page numbers and language belong to that book only. “Use these choices for all books” copies the other settings.
 
 Select rows to show Remove selected book(s) and Clear all books. Use Ctrl or Shift to select multiple books. Escape hides the actions. Undo removal restores books with their settings during this session.
+
+Settings → Books to convert at once controls the next batch. Kindle transfers run one at a time.
 
 Choose a format, then Convert. KFX and AZW3 are for the Kindle reader. EPUB suits other readers and allows the optional AI check. Originals are never changed, and an existing file is never replaced: the new one gets a number.
 
@@ -974,13 +976,29 @@ class App:
                 messagebox.showerror("Kindle file names", str(error), parent=self.root)
                 return
         replacing, backup = self.replace_on_kindle.get(), self.preferences.backup_folder
-        job = None
+        workers = self.preferences.parallel_books
+        reserved, targets = set(), {}
+        for book in chosen:
+            try:
+                target = available_output(Path(folder).resolve() if folder else book.folder.resolve(),
+                                          stems[book], suffix, reserved=reserved)
+                reserved.add(target)
+                targets[book] = target
+            except (OSError, ValueError) as error:
+                targets[book] = error
+        transfer_lock = threading.Lock()
 
         def process(book):
             from sota_folio.convert.pipeline import convert_book
             source = book.path.expanduser().resolve()
-            target = available_output(Path(folder).resolve() if folder else book.folder, stems[book], suffix)
-            report = convert_book(source, target, configs[book], defer_report=device is not None)
+            target = targets[book]
+            if isinstance(target, Exception):
+                raise target
+            if batch.workers > 1:
+                report = isolated_conversion(source, target, configs[book], device is not None,
+                                             batch.workers, batch.cancel)
+            else:
+                report = convert_book(source, target, configs[book], defer_report=device is not None)
             if book.is_pdf:
                 tag = report["ocr_language"]
                 report["book_language"] = "Not specified (OCR off)" if tag == "und" else next(
@@ -991,13 +1009,15 @@ class App:
             if planned:
                 report["copy_plan"] = planned[book]
             if device is not None:
-                copy_report(report, target, device, planned[book], replacing, backup, job.cancel.is_set())
+                with transfer_lock:
+                    copy_report(report, target, device, planned[book], replacing, backup, batch.cancel.is_set())
             return report
 
         for book in chosen:
             book.state, book.error, book.last_format = "waiting", "", suffix
-        job = self.start_job(chosen, process, "Converting", lambda *event: self.converted(suffix, *event),
-                             lambda: self.conversion_finished(chosen, suffix))
+        batch = Job(chosen, process, workers)
+        self.start_job(chosen, process, "Converting", lambda *event: self.converted(suffix, *event),
+                       lambda: self.conversion_finished(chosen, suffix), batch=batch)
         self.fill_panel()
         self.refresh()
 
@@ -1046,15 +1066,16 @@ class App:
             return True
         return False
 
-    def start_job(self, items, process, activity, on_event, on_done, cancel=True):
+    def start_job(self, items, process, activity, on_event, on_done, cancel=True, *, batch=None):
         # The work checks whole files itself, so do not let the quick look delay it.
         self.looking.set()
         self.looking = threading.Event()
-        self.job = job = Job(items, process)
+        self.job = job = batch or Job(items, process)
         self.job_name, self.on_event, self.on_done = activity, on_event, on_done
         self.job_text, self.job_started = f"{activity}…", monotonic()
         self.status.set("")
         many = len(job.items) > 1
+        self.stop_button.configure(text="Finish active books" if job.workers > 1 else "Stop after this book")
         self.progress.stop()
         self.progress.configure(mode="determinate" if many else "indeterminate", maximum=len(job.items), value=0)
         if not many:
@@ -1084,7 +1105,7 @@ class App:
     def stop_job(self):
         self.job.stop.set()
         self.stop_button.state(["disabled"])
-        self.status.set("Stopping after this book.")
+        self.status.set("Finishing active books. Waiting books will stay in the queue.")
 
     def cancel_job(self):
         self.job.cancel.set()
@@ -1120,15 +1141,21 @@ class App:
                 self.shrink_tab.refresh()
                 break
             if event == "started":
+                job.active += 1
                 name = getattr(item, "path", item).name
                 self.job_text = f"{self.job_name} {job.done + 1} of {len(job.items)} · {shorten(name)}"
-                self.job_started = monotonic()
-            else:
+                if job.workers == 1:
+                    self.job_started = monotonic()
+            elif event != "not run":
+                job.active -= 1
                 job.done += 1
                 if len(job.items) > 1:
                     self.progress.configure(value=job.done)
             self.on_event(event, item, value)
         if job:
+            if job.workers > 1:
+                waiting = len(job.items) - job.done - job.active
+                self.job_text = f"{job.active} active · {job.done} finished · {waiting} waiting"
             seconds = int(monotonic() - self.job_started)
             self.activity.configure(text=f"{self.job_text} · {seconds // 60}:{seconds % 60:02}")
 
@@ -1262,9 +1289,11 @@ class App:
         form.columnconfigure(0, minsize=points(self.root, 330))
         romanize = tk.BooleanVar(window, self.preferences.romanize)
         compact = tk.BooleanVar(window, self.preferences.compact_azw3)
+        parallel = tk.IntVar(window, self.preferences.parallel_books)
 
         def changed():
             self.preferences.romanize, self.preferences.compact_azw3 = romanize.get(), compact.get()
+            self.preferences.parallel_books = parallel.get()
             self.save_preferences()
 
         ttk.Label(form, text="Files", style="Heading.TLabel").grid(sticky="w")
@@ -1272,6 +1301,14 @@ class App:
                         command=changed).grid(sticky="w", pady=2)
         ttk.Checkbutton(form, text="Compact text in AZW3 files (not used when copying to a Kindle)", variable=compact,
                         command=changed).grid(sticky="w", pady=2)
+        row = ttk.Frame(form)
+        row.grid(sticky="w", pady=(points(self.root, 6), 0))
+        ttk.Label(row, text="Books to convert at once").pack(side="left")
+        for count in (0, 1, 2, 3):
+            ttk.Radiobutton(row, text=str(count) if count else "Auto", value=count, variable=parallel,
+                            command=changed).pack(side="left", padx=5)
+        ttk.Label(form, text="Auto runs up to 4 books at once, including up to 2 PDFs.",
+                  style="Muted.TLabel").grid(sticky="w")
         ttk.Label(form, text="Kindle", style="Heading.TLabel").grid(sticky="w", pady=(points(self.root, 9), 0))
         ttk.Checkbutton(form, text="Also replace unrecognized books with the same filename",
                         variable=self.replace_on_kindle).grid(sticky="w", pady=2)
@@ -1293,7 +1330,7 @@ class App:
         ttk.Button(form, text="Done", command=window.destroy).grid(sticky="e", pady=(points(self.root, 9), 0))
         window.bind("<Escape>", lambda event: window.destroy())
         self.center(window)
-        window.variables = (romanize, compact, shown)
+        window.variables = (romanize, compact, shown, parallel)
 
     def open_guide(self):
         self.show_text("How to use Sōta Folio", GUIDE)

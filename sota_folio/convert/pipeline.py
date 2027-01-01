@@ -52,8 +52,14 @@ def save_cleaned_pdf(src,cleaned,folder,report):
  from sota_folio.files import staged_book
  from sota_folio.pdf.cleaner.core import default_output
  try:
-  target=default_output(src,folder)
-  with staged_book(target,False,report.setdefault('warnings',[])) as stage:shutil.copyfile(cleaned,stage)
+  # Another conversion may have saved a same-named cleaned PDF meanwhile.
+  for attempt in range(3):
+   target=default_output(src,folder)
+   try:
+    with staged_book(target,False,report.setdefault('warnings',[])) as stage:shutil.copyfile(cleaned,stage)
+    break
+   except FileExistsError:
+    if attempt==2:raise
   report['pdf_cleanup']['cleaned_pdf']=str(target)
  except OSError as error:
   report.setdefault('warnings',[]).append(f'The book was saved, but the cleaned PDF could not be saved. {error}')

@@ -1,6 +1,10 @@
 """Background work for the window. Tk is only touched by the caller's poll loop."""
 
+import multiprocessing
+import os
 import queue
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 import threading
 from time import monotonic
 from types import SimpleNamespace
@@ -46,41 +50,125 @@ class Background:
             callback(value, error)
 
 
-class Job:
-    """Process items one by one. One failure does not stop the others."""
+def _conversion_worker(pipe, cancel, workers, source, target, config, defer):
+    """Run native PDF libraries and importer globals in a private process."""
+    os.environ["SOTA_BATCH_SIZE"] = str(workers)
+    os.environ["RAYON_NUM_THREADS"] = str(max(1, (os.cpu_count() or 2) // workers))
+    with pipe:
+        try:
+            from sota_folio.convert.pipeline import convert_book
+            with cancellable(cancel):
+                report = convert_book(source, target, config, defer_report=defer)
+        except ConversionCancelled:
+            pipe.send(("cancelled", None))
+        except Exception as error:
+            pipe.send(("failed", failure_message(error)))
+        else:
+            pipe.send(("saved", report))
 
-    def __init__(self, items, process):
+
+def failure_message(error):
+    message = str(error) or type(error).__name__
+    if path := getattr(error, "conversion_report", None):
+        message += "\nConversion report · " + str(path)
+    return message
+
+
+def isolated_conversion(source, target, config, defer, workers, cancel):
+    """Drain the result before joining so even a large OCR report fits."""
+    ctx = multiprocessing.get_context("spawn")
+    reader, writer = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_conversion_worker,
+                        args=(writer, cancel, workers, source, target, config, defer))
+    with reader, writer:
+        child.start()
+        writer.close()
+        try:
+            state, result = reader.recv()
+        except EOFError:
+            child.join()
+            raise RuntimeError(f"Conversion process exited unexpectedly ({child.exitcode}). "
+                               "Try one book at a time in Settings.") from None
+        finally:
+            child.join()
+            child.close()
+    if state == "cancelled":
+        raise ConversionCancelled()
+    if state == "failed":
+        raise RuntimeError(result)
+    return result
+
+
+class Job:
+    """Only isolated conversions may run concurrently. Other jobs share PDF_LOCK."""
+
+    def __init__(self, items, process, workers=1):
         self.items = tuple(items)
         self.process = process
+        self.auto = workers == 0
+        self.workers = max(1, min(workers or 4, 4, len(self.items)))
         self.events = queue.SimpleQueue()
         self.stop = threading.Event()
-        self.cancel = threading.Event()
+        self.cancel = (multiprocessing.get_context("spawn").Event()
+                       if self.workers > 1 else threading.Event())
         self.done = 0
+        self.active = 0
 
     def start(self):
         threading.Thread(target=self._run).start()
 
-    def _run(self):
+    def _process(self, item):
         try:
-            for index, item in enumerate(self.items):
-                if self.stop.is_set() or self.cancel.is_set():
-                    for rest in self.items[index:]:
-                        self.events.put(("not run", rest, None))
-                    return
-                self.events.put(("started", item, None))
-                try:
-                    with PDF_LOCK, cancellable(self.cancel):
-                        report = self.process(item)
-                    self.events.put(("saved", item, report))
-                except ConversionCancelled:
-                    self.events.put(("cancelled", item, None))
-                except Exception as error:
-                    message = str(error) or type(error).__name__
-                    if path := getattr(error, "conversion_report", None):
-                        message += "\nConversion report · " + path
-                    self.events.put(("failed", item, message))
+            with (PDF_LOCK if self.workers == 1 else nullcontext()), cancellable(self.cancel):
+                report = self.process(item)
+            self.events.put(("saved", item, report))
+        except ConversionCancelled:
+            self.events.put(("cancelled", item, None))
+        except Exception as error:
+            self.events.put(("failed", item, failure_message(error)))
+
+    def _run(self):
+        remaining = list(self.items)
+        try:
+            if self.workers == 1:
+                while remaining and not (self.stop.is_set() or self.cancel.is_set()):
+                    item = remaining.pop(0)
+                    self.events.put(("started", item, None))
+                    self._process(item)
+                return
+            running = {}
+            with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                while remaining or running:
+                    while remaining and not (self.stop.is_set() or self.cancel.is_set()):
+                        idx = next_book(remaining, running.values(), self.auto, self.workers)
+                        if idx is None:
+                            break
+                        item = remaining.pop(idx)
+                        self.events.put(("started", item, None))
+                        running[pool.submit(self._process, item)] = item
+                    if not running:
+                        break
+                    finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                    for task in finished:
+                        del running[task]
+                        task.result()
         finally:
+            for item in remaining:
+                self.events.put(("not run", item, None))
             self.events.put(("finished", None, None))
+
+
+def next_book(waiting, active, auto, limit):
+    """Start long PDF jobs early, leaving at least two slots for other formats."""
+    if not waiting or len(active) >= limit:
+        return None
+    if not auto:
+        return 0
+    pdfs = sum(book.is_pdf for book in active)
+    if pdfs < 2:
+        return next((i for i, book in enumerate(waiting) if book.is_pdf), 0)
+    # Skip queued PDFs until a PDF finishes, preserving order within each group.
+    return next((i for i, book in enumerate(waiting) if not book.is_pdf), None)
 
 
 def inspect_pdf(path):

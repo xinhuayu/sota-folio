@@ -1,5 +1,6 @@
 """Offline PP-OCRv6 CPU worker. Native libraries stay outside the GUI process."""
 import hashlib
+import os
 import json
 import math
 import sys
@@ -24,7 +25,7 @@ def verified(name):
 
 def session(name):
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
+    options.intra_op_num_threads = {"2": 2, "3": 1, "4": 2}.get(os.environ.get("SOTA_BATCH_SIZE"), 4)
     options.inter_op_num_threads = 1
     options.enable_cpu_mem_arena = False
     return ort.InferenceSession(str(verified(name)), options, providers=["CPUExecutionProvider"])

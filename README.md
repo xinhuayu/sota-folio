@@ -2,13 +2,17 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.5.0
+# Sōta Folio 1.5.1
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
 Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into reflowable EPUB and Kindle ebooks. It combines local OCR, layout reconstruction, customizable EPUB formatting, and a modified Rust Boko writer. It checks the source before conversion and reads back the output to verify its structure.
 
 [Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
+
+## What's new in 1.5.1
+
+- KFX navigation checks recognize chapter labels repeated in notes and references. They also match chapter numbers, titles and dates split across opening lines. Incorrect destinations and missing anchors still trigger warnings.
 
 ## What's new in 1.5
 

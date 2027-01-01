@@ -31,7 +31,7 @@ def check_kf8_duplicate_names():
     assert processor.getFileInfo(0)[0] == processor.getPartInfo(0)[2]
 
 
-def make_book(path, cover, label):
+def make_book(path, cover, label, *, chapter_target=None):
     def xhtml(title, body):
         return (
             '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
@@ -55,6 +55,11 @@ def make_book(path, cover, label):
                       '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">'
                       '<mfrac><mi mathvariant="script">H</mi><mi mathvariant="bold">v</mi></mfrac></math>'),
     }
+    if chapter_target:
+        documents["body"] = xhtml("One", "<p>One</p><h1>A Journey</h1><h1>(1900)</h1>")
+        documents["bad"] = xhtml("Two", "<h1>Two</h1><p>A different chapter.</p>")
+        documents["notes"] = xhtml("Notes", f"<h1>Notes</h1><h2>{label}</h2>")
+        documents["nav"] = documents["nav"].replace("bad.xhtml", chapter_target)
     nav_property = ' properties="nav"'
     manifest = "".join(
         f'<item id="{name}" href="{name}.xhtml" media-type="application/xhtml+xml"'
@@ -120,7 +125,38 @@ def check_roundtrip(kfx, work):
         assert thumb.format == "JPEG" and thumb.width <= 330 and thumb.height <= 500
 
 
+def check_repeated_chapter_labels():
+    from sota_folio.convert.kfx.navigation import chapter_headings, fold
+
+    title = "One: A Journey (1900)"
+    labels = {fold(title)}
+    def headings(body, toc=None):
+        tree = ET.fromstring(f'<html><body>{body}</body></html>')
+        return [fold(text) for _, text in chapter_headings(tree, toc)]
+
+    from sota_folio.convert.kfx.navigation import verify_navigation
+    with TemporaryDirectory() as directory:
+        for target in ("body.xhtml", "bad.xhtml", "body.xhtml#missing"):
+            book = Path(directory) / (target + ".epub")
+            make_book(book, b"", title, chapter_target=target)
+            issues = verify_navigation(book, {}, [])
+            mismatch = any("differs from the unique heading" in i for i in issues)
+            missing = any("unresolved targets" in i for i in issues)
+            assert mismatch == (target == "bad.xhtml"), issues
+            assert missing == ("#" in target), issues
+
+    for section in ("Notes", "Endnotes", "References", "Bibliography", "参考文献", "註釋"):
+        body = f'<h1>&#x200b;{section}</h1><p>Sources</p><h2>{title}</h2>'
+        assert headings(body) == headings(body, labels) == [fold(section)]
+    split = '<p>one</p><h1>A Journey</h1><h1>(1900)</h1>'
+    assert fold(title) in headings(split, labels)
+    assert fold(title) not in headings(split.replace("1900", "1910"), labels)
+    assert fold(title) in headings(f'<h1>Notes on travel</h1><h2>{title}</h2>', labels)
+    assert fold(title) in headings(f'<h1>{title}</h1><p>Text</p><h2>Notes</h2>')
+
+
 def main():
+    check_repeated_chapter_labels()
     check_kf8_duplicate_names()
     oversized = BytesIO()
     Image.effect_noise((2000, 3000), 65).convert("RGB").save(oversized, "JPEG", quality=96)

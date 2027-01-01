@@ -73,6 +73,50 @@ def visible_text(node):
         yield child.tail or ""
 
 
+REFERENCE_TITLES = {
+    "notes", "endnotes", "footnotes", "chapternotes", "notestothechapters",
+    "references", "bibliography", "selectedbibliography", "workscited",
+    "notesandreferences", "notesandbibliography", "注释", "註釋", "注釋", "附注",
+    "附註", "尾注", "尾註", "参考文献", "參考文獻", "参考书目", "參考書目",
+}
+
+
+def chapter_headings(tree, toc_labels=None):
+    """Yield possible chapter titles, excluding subheads that group citations."""
+    body = tree.find("{*}body")
+    if body is None:
+        return
+    reference = bool(set(body.get(EPUB_TYPE, "").split()) & {"endnotes", "footnotes", "bibliography"}
+                     or body.get("role") in {"doc-endnotes", "doc-bibliography"})
+    opening = []
+    first = True
+    for node in visible_nodes(body):
+        tag = kind(node)
+        if tag not in HEADINGS and tag != "p":
+            continue
+        title = label(node)
+        key = fold(title)
+        if not key:
+            continue
+        if first and (reference or key in REFERENCE_TITLES):
+            # Keep the section's own heading available for navigation. A
+            # citation subheading must never redirect a main chapter link.
+            if tag in HEADINGS or key in REFERENCE_TITLES:
+                yield node, title
+            return
+        first = False
+        if tag in HEADINGS or (toc_labels is None and len(title) <= 100 and START.match(title)):
+            yield node, title
+        # A chapter number, title and date may occupy separate opening blocks.
+        # Only join a bounded prefix when the entire contents label agrees.
+        if toc_labels and len(opening) < 4:
+            opening.append((node, title))
+            if len(opening) > 1 and any(kind(n) in HEADINGS for n, _ in opening):
+                combined = " ".join(t for _, t in opening)
+                if fold(combined) in toc_labels:
+                    yield opening[0][0], combined
+
+
 def prepare_image_descriptions(tree):
     """Carry hidden image descriptions as alt text in the KFX input only."""
     body = tree.find("{*}body")
@@ -303,14 +347,9 @@ def prepare_navigation(archive, package_path, package, replacements, relative, c
     headings = defaultdict(set)
     titles = defaultdict(list)
     for path in readable:
-        for heading in visible_nodes(docs[path].find("{*}body")):
-            tag = kind(heading)
-            if tag not in HEADINGS and tag != "p":
-                continue
-            title = label(heading)
-            if title and (tag in HEADINGS or len(title) <= 100 and START.match(title)):
-                headings[fold(title)].add((path, heading.get("id", "")))
-                titles[path].append((title, heading.get("id", "")))
+        for heading, title in chapter_headings(docs[path]):
+            headings[fold(title)].add((path, heading.get("id", "")))
+            titles[path].append((title, heading.get("id", "")))
     repairs = 0
     label_counts = Counter((filename, fold(title)) for filename, _, _, title in toc)
     for filename, node, attr, title in toc:
@@ -500,11 +539,10 @@ def verify_navigation(roundtrip, details, source_samples, *, expected_outline=No
         if expected_outline is not None and actual_outline not in (expected_outline, expanded_outline):
             problems.append("The KFX contents order, labels or nesting changed.")
         headings = defaultdict(set)
-        for path, tree in trees.items():
-            for h in visible_nodes(tree.find("{*}body")):
-                if kind(h) in HEADINGS:
-                    headings[fold(label(h))].add(path)
         label_counts = Counter(fold(e.label) for e in entries)
+        for path, tree in trees.items():
+            for heading, title in chapter_headings(tree, label_counts):
+                headings[fold(title)].add(path)
         for (path, fragment), title, _, _ in entries:
             if path is None:
                 continue

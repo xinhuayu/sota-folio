@@ -84,9 +84,10 @@ def check_conversions(folder):
         targets.append(available_output(folder, "sample", ".epub", reserved=targets))
         (folder / f"{index}.txt").write_text(f"Test chapter {index}\n\nThis is a paragraph.", encoding="utf8")
 
+    stages = {i: [] for i in range(4)}
     def process(i):
         source = folder / ("missing.txt" if i == 1 else f"{i}.txt")
-        return isolated_conversion(source, targets[i], {}, False, job.workers, job.cancel)
+        return isolated_conversion(source, targets[i], {}, False, job.workers, job.cancel, stages[i].append)
 
     job = Job(range(4), process, 3)
     job.start()
@@ -94,6 +95,8 @@ def check_conversions(folder):
     assert all(event == "started" for event, _, _ in events[:3]), events
     assert sorted(i for state, i, _ in events if state == "saved") == [0, 2, 3], events
     assert [i for state, i, _ in events if state == "failed"] == [1]
+    for i in (0,2,3):
+        assert stages[i][0] == "Checking source" and stages[i][-1] == "Writing EPUB"
     assert saved.read_bytes() == b"keep" and len(set(targets)) == 4
     assert all(p.exists() == (i != 1) for i,p in enumerate(targets))
 

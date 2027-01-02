@@ -128,7 +128,8 @@ def test_epub_recovery(root):
     assert any('EPUB/package.opf' in item for item in report['warnings'])
     assert any('EPUB/index/toc.ncx' in item for item in report['warnings'])
     audit = json.loads(Path(report['report_path']).read_text(encoding='utf-8'))
-    assert audit['preflight']['issues'] and audit['status'] == 'passed'
+    # Structurally valid, but a missing link was reduced to a label.
+    assert audit['preflight']['issues'] and audit['status'] == 'needs review'
     assert audit['validation']['status'] == 'passed'
     assert any(r['original'] == '#LEGACY' and r['replacement'] == '#legacy' for r in audit['repairs'])
     assert any(r['original'] == '../missing.xhtml' and r['replacement'] is None for r in audit['repairs'])

@@ -17,6 +17,7 @@ from PIL import Image, ImageOps, ImageTk
 
 from sota_folio import __version__
 from sota_folio import books as model
+from sota_folio.kindle import history
 from sota_folio import preferences as stored
 from sota_folio.books import result_state
 from sota_folio.drop import INPUTS, install as install_drop, split_drop
@@ -50,10 +51,10 @@ Scanned PDFs
 Try a short page range first. Page 1 is the first page of the file, whatever number is printed on it. Check the page numbers in any recognition warnings. The converter keeps usable text from other pages and may save a difficult page as an image. If the language is wrong, choose it yourself. For a poor text layer, turn on “Recognize scanned pages again” under More options.
 
 Pictures
-Grayscale makes KFX files smaller and keeps the cover in color. Choose Keep original for color-coded maps and charts.
+Grayscale makes KFX files smaller and keeps the cover in color. Choose Keep original for color-coded maps and charts. This disables screen fitting. Some formats still require image conversion.
 
 Kindle
-Connect the Kindle by USB. Turn on Copy to Kindle before conversion or select a verified result and click Copy to Kindle afterward. If a book needs review, open Details and choose Copy to Kindle anyway to confirm a one-time transfer. If a transfer fails, use Retry Kindle copy. A local copy is always saved first. A different book with the same name on the Kindle is skipped unless you turn on replacement in Settings, which backs it up on this computer first.
+Connect the Kindle by USB. Turn on Copy to Kindle before conversion or select a verified result and click Copy to Kindle afterward. If a book needs review, open Details and choose Copy to Kindle anyway to confirm a one-time transfer. If a transfer fails, use Retry Kindle copy. A local copy is always saved first. Review the planned filenames and backup folder before approving replacements. A different book with the same name on the Kindle is skipped unless you turn on replacement in Settings, which backs it up on this computer first.
 
 Other tabs
 Clean removes watermarks and whitens paper. Shrink makes smaller copies of finished Kindle books. Read opens a book in your browser."""
@@ -284,6 +285,7 @@ class App:
         ttk.Label(bar, text="Make").grid(row=0, column=0, padx=(0, 6))
         chooser = ttk.Combobox(bar, textvariable=self.output_format, values=tuple(model.FORMATS),
                                state="readonly", width=14)
+        self.format_chooser = chooser
         chooser.grid(row=0, column=1, padx=(0, pad))
         chooser.bind("<<ComboboxSelected>>", lambda event: self.format_changed())
         self.folder_button = ttk.Menubutton(bar)
@@ -487,7 +489,7 @@ class App:
         for index, (row, book) in enumerate(rows.items()):
             state = model.status_text(book, self.suffix)
             tag = ("failed" if state.startswith(("Failed", "Can't", "Copy failed")) else "check" if
-                   state in ("Needs review", "Copy skipped", "Check cover", "Report failed") or "check" in state
+                   state in ("Needs review", "Saved with repairs", "Copy skipped", "Check cover", "Report failed") or "check" in state
                    else "saved" if state in ("Saved", "Verified", "Copied to Kindle") else "")
             options = dict(text=self._queue_text(book), values=(state,), tags=(tag,))
             if self.tree.exists(row):
@@ -507,7 +509,9 @@ class App:
             self.undo_button.grid()
         else:
             self.undo_button.grid_remove()
-        self.kindle_button.state(["!disabled" if self.suffix in model.KINDLE_COPY else "disabled"])
+        for control in (self.format_chooser, self.folder_button):
+            control.state(["disabled" if self.job else "!disabled"])
+        self.kindle_button.state(["!disabled" if not self.job and self.suffix in model.KINDLE_COPY else "disabled"])
         folder = self.preferences.save_folder
         self.folder_button.configure(text=f"Save new files in {shorten(Path(folder).name or folder, 24)}" if folder
                                      else "Save new file beside each book")
@@ -624,7 +628,11 @@ class App:
             if book.is_pdf and check.pages:
                 ttk.Button(row, text="Show page" if len(check.pages) == 1 else "Show pages",
                            command=lambda c=check: self.compare(book, c.pages)).grid(row=0, column=1, sticky="ne", padx=(5, 0))
-        actions = [("Convert again", lambda: self.again(book))]
+        destination = Path(self.preferences.save_folder or book.folder)
+        if output.parent.resolve() != destination.resolve():
+            actions = [("Convert again to this folder", lambda: self.convert(only=book))]
+        else:
+            actions = [("Convert again", lambda: self.again(book))]
         if book.is_pdf and output.suffix.lower() == ".epub":
             actions.append(("AI check (optional)…", self.open_ai_review))
         action_row(area, actions, gap)
@@ -826,6 +834,16 @@ class App:
         label("Pictures")
         choice("pictures", {name: value for name, value in model.PICTURES.items()
                             if self.suffix == ".kfx" or value not in model.KFX_PICTURES})
+        picture_choice = self.variables[-1]
+        picture_hint = wrapped(area, "Keep original keeps color and disables Kindle resizing. Format conversion and compression may still apply.", style="Muted.TLabel")
+        picture_hint.grid(sticky="ew", pady=(0, gap))
+        def picture_help(*_):
+            if model.PICTURES[picture_choice.get()] == "lossless":
+                picture_hint.grid()
+            else:
+                picture_hint.grid_remove()
+        picture_choice.trace_add("write", picture_help)
+        picture_help()
         if self.suffix == ".kfx":
             pictures = self.variables[-1]
             fit = ttk.Checkbutton(area, text="Fit pictures to Kindle screen", variable=keep(
@@ -922,6 +940,7 @@ class App:
     def set_folder(self, folder):
         self.preferences.save_folder = folder
         self.save_preferences()
+        self.fill_result()
         self.refresh()
 
     def choose_folder(self):
@@ -936,10 +955,10 @@ class App:
 
     # Conversion
 
-    def convert(self):
+    def convert(self, *, only=None):
         if self.busy_message():
             return
-        chosen, suffix = self.pending(), self.suffix
+        chosen, suffix = ([only] if only is not None else self.pending()), self.suffix
         if not chosen:
             return
         folder = self.preferences.save_folder
@@ -971,11 +990,15 @@ class App:
                 target = Path(device["path"])
                 limit = folder_filename_limit(target.parent / "EPUB Books" if suffix == ".epub" else target)
             try:
-                planned = dict(zip(chosen, plan_kindle_names(stems.values(), suffix, limit)))
-            except ValueError as error:
+                names = (history.plan_batch([b.path for b in chosen], stems.values(), device, suffix, limit)
+                         if device else plan_kindle_names(stems.values(), suffix, limit))
+                planned = dict(zip(chosen, names))
+            except (OSError, ValueError) as error:
                 messagebox.showerror("Kindle file names", str(error), parent=self.root)
                 return
         replacing, backup = self.replace_on_kindle.get(), self.preferences.backup_folder
+        if device and not self.confirm_transfers(planned, replacing, backup):
+            return
         workers = self.preferences.parallel_books
         reserved, targets = set(), {}
         for book in chosen:
@@ -987,6 +1010,23 @@ class App:
             except (OSError, ValueError) as error:
                 targets[book] = error
         transfer_lock = threading.Lock()
+        copied = []
+
+        def final_check():
+            if len(copied) < 2:
+                return
+            for item, target, saved in copied:
+                batch.events.put(("stage", item, "Checking Kindle"))
+                try:
+                    history.verify_batch_copy(device, target, planned[item][0], saved["saved_sha256"])
+                except Exception as error:
+                    from sota_folio.convert.checks import save_conversion_report
+                    result = dict(saved, kindle_verified=False, transfer_status="failed", kindle_error=str(error))
+                    result["warnings"] = [*saved.get("warnings", []), f"Final Kindle check failed. {error}"]
+                    result["report_path"] = save_conversion_report(target, result)
+                    if not result["report_path"]:
+                        result["report_error"] = True
+                    batch.events.put(("recheck", item, result))
 
         def process(book):
             from sota_folio.convert.pipeline import convert_book
@@ -994,11 +1034,15 @@ class App:
             target = targets[book]
             if isinstance(target, Exception):
                 raise target
+            def progress(stage):
+                batch.events.put(("stage", book, stage))
+
             if batch.workers > 1:
                 report = isolated_conversion(source, target, configs[book], device is not None,
-                                             batch.workers, batch.cancel)
+                                             batch.workers, batch.cancel, progress)
             else:
-                report = convert_book(source, target, configs[book], defer_report=device is not None)
+                report = convert_book(source, target, configs[book], defer_report=device is not None, progress=progress)
+            progress("Checking file")
             if book.is_pdf:
                 tag = report["ocr_language"]
                 report["book_language"] = "Not specified (OCR off)" if tag == "und" else next(
@@ -1007,15 +1051,23 @@ class App:
             report["saved_bytes"] = target.stat().st_size
             report["saved_sha256"] = file_digest(target)
             if planned:
-                report["copy_plan"] = planned[book]
+                report["copy_plan"] = planned[book][:2]
             if device is not None:
+                progress("Waiting for USB")
                 with transfer_lock:
+                    progress("Copying to Kindle")
                     copy_report(report, target, device, planned[book], replacing, backup, batch.cancel.is_set())
+                    if report.get("kindle_verified"):
+                        copied.append((book, target, report))
             return report
 
         for book in chosen:
+            if only is not None:
+                book.reset(suffix)
+            book.stage = ""
             book.state, book.error, book.last_format = "waiting", "", suffix
         batch = Job(chosen, process, workers)
+        batch.finalize = final_check
         self.start_job(chosen, process, "Converting", lambda *event: self.converted(suffix, *event),
                        lambda: self.conversion_finished(chosen, suffix), batch=batch)
         self.fill_panel()
@@ -1084,6 +1136,7 @@ class App:
             button.state(["!disabled"])
             button.grid() if wanted else button.grid_remove()
         self.footer.grid()
+        self.refresh()
         job.start()
         return job
 
@@ -1132,6 +1185,20 @@ class App:
                 event, item, value = job.events.get_nowait()
             except queue.Empty:
                 break
+            if event == "stage":
+                item.stage = value
+                if item.state == "working":
+                    self.refresh()
+                else:
+                    self.status.set(f"{value} · {shorten(item.path.name)}")
+                continue
+            if event == "recheck":
+                if item.report_for(item.last_format) is not None and value.get("kindle_error"):
+                    item.report = item.reports[item.last_format] = value
+                    if item is self.shown:
+                        self.fill_result()
+                    self.refresh()
+                continue
             if event == "finished":
                 self.job = job = None
                 self.progress.stop()
@@ -1161,6 +1228,39 @@ class App:
 
     # Kindle
 
+    def confirm_transfers(self, planned, replacing, backup):
+        changes = [f"{book.path.name} → {name}" for book, (name, numbered, digest) in planned.items()
+                   if digest or (replacing and not numbered)]
+        if not changes:
+            return True
+        if len(changes) > 6 or sum(map(len, changes)) > 500:
+            window = tk.Toplevel(self.root)
+            window.title("Review Kindle replacements")
+            window.transient(self.root)
+            form = ttk.Frame(window, padding=12)
+            form.pack(fill="both", expand=True)
+            ttk.Label(form, text="Matching files may be replaced after backup.").pack(anchor="w")
+            entries = ScrolledText(form, width=65, height=14, wrap="word")
+            entries.insert("1.0", "\n\n".join(changes) + "\n\nBackup folder\n" + backup)
+            entries.configure(state="disabled")
+            entries.pack(fill="both", expand=True, pady=10)
+            accepted = []
+            def proceed():
+                accepted.append(True)
+                window.destroy()
+            ttk.Button(form, text="Continue", command=proceed).pack(side="right")
+            ttk.Button(form, text="Cancel", command=window.destroy).pack(side="right", padx=8)
+            window.bind("<Escape>", lambda _: window.destroy())
+            self.center(window)
+            window.grab_set()
+            self.root.wait_window(window)
+            return bool(accepted)
+        return messagebox.askyesno(
+            "Review Kindle replacements",
+            "Matching files may be replaced after backup.\n\n" + "\n".join(changes)
+            + f"\n\nBackup folder\n{backup}\n\nContinue?",
+            default="no", parent=self.root)
+
     def copy_saved(self, book):
         suffix = self.suffix
         report = book.report_for(suffix)
@@ -1184,6 +1284,14 @@ class App:
         target = Path(report["output"])
         replacing, backup = self.replace_on_kindle.get(), self.preferences.backup_folder
         plan = report.get("copy_plan", (target.name, False))
+        try:
+            old = history.prior_copy(report.get("source"), device, suffix)
+        except (ValueError, OSError) as error:
+            messagebox.showerror("Kindle file names", str(error), parent=self.root)
+            return
+        plan = (old[0], plan[1], old[1]) if old else (*plan[:2], None)
+        if not self.confirm_transfers({book: plan}, replacing, backup):
+            return
 
         def process(item):
             if file_digest(target) != report.get("saved_sha256"):
@@ -1312,7 +1420,7 @@ class App:
         ttk.Label(form, text="Kindle", style="Heading.TLabel").grid(sticky="w", pady=(points(self.root, 9), 0))
         ttk.Checkbutton(form, text="Also replace unrecognized books with the same filename",
                         variable=self.replace_on_kindle).grid(sticky="w", pady=2)
-        wrapped(form, "Previously sent books update automatically with a backup. KFX covers refresh too. The override above resets on exit.", style="Muted.TLabel").grid(sticky="ew")
+        wrapped(form, "Review matching filenames before replacement. Existing books are backed up. KFX covers refresh too. The override above resets on exit.", style="Muted.TLabel").grid(sticky="ew")
         shown = tk.StringVar(window, f"Backups go to {self.preferences.backup_folder}")
         folder_label = wrapped(form, textvariable=shown)
         folder_label.grid(sticky="ew", pady=(4, 2))

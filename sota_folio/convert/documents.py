@@ -132,6 +132,7 @@ def docx_document(path,assets,stats):
         def append_text(parent,value):
             if len(parent):parent[-1].tail=(parent[-1].tail or '')+value
             else:parent.text=(parent.text or '')+value
+        referenced = {node.get('{'+W+'}anchor') for node in root.iter('{'+W+'}hyperlink')}
         relationships = {}
         def inline(source,parent,part='word/document.xml'):
             if part not in relationships:
@@ -150,7 +151,7 @@ def docx_document(path,assets,stats):
                     a=ET.SubElement(parent,q('a'),{'href':href});inline(child,a,part)
                 elif name=='bookmarkStart':
                     ident=child.get('{'+W+'}name','')
-                    if ident and not ident.startswith('_'):ET.SubElement(parent,q('span'),{'id':ident})
+                    if ident and (not ident.startswith('_') or ident in referenced):ET.SubElement(parent,q('span'),{'id':ident})
                 elif name in {'footnoteReference','endnoteReference'}:
                     ident=name+'-'+child.get('{'+W+'}id');sup=ET.SubElement(parent,q('sup'));ET.SubElement(sup,q('a'),{'href':'#'+ident,'id':'ref-'+ident}).text=child.get('{'+W+'}id')
                 elif name in {'drawing','pict'}:
@@ -270,8 +271,12 @@ def write_document_epub(source,dest,*,promotions=True):
         if suffix in {'.md','.markdown'}:
             import markdown,json
             if content.startswith('---\n') or content.startswith('---\r\n'):
-                parts=re.split(r'^---\s*$',content,flags=re.M,maxsplit=2)
-                if len(parts)==3:
+                parts=re.split(r'^---[ \t]*\r?$',content,flags=re.M,maxsplit=2)
+                # A pair of thematic breaks is also valid Markdown. Only consume
+                # a complete block of supported metadata, never intervening prose.
+                fields = parts[1].strip().splitlines() if len(parts)==3 else []
+                if fields and all(re.fullmatch(r'(title|author)\s*:\s*\S.*', line, re.I)
+                                  for line in fields):
                     for line in parts[1].splitlines():
                         if ':' not in line:continue
                         key,value=line.split(':',1);value=value.strip()
@@ -279,7 +284,7 @@ def write_document_epub(source,dest,*,promotions=True):
                         except (ValueError,TypeError):value=value.strip('\"\'')
                         if key.strip().lower()=='title' and isinstance(value,str):title=value
                         if key.strip().lower()=='author':author='; '.join(value) if isinstance(value,list) else str(value)
-                    content=parts[2].lstrip()
+                    content=parts[2].lstrip('\r\n')
             markup=markdown.markdown(content,extensions=['tables','fenced_code','footnotes','sane_lists','toc'])
             tree=html_document('<html><head></head><body>'+markup+'</body></html>',path,assets,stats,promotions)
         elif suffix in {'.html','.htm','.xhtml'}:

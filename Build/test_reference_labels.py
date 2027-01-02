@@ -43,3 +43,8 @@ class PrintedContents(unittest.TestCase):
         headings,_,_=find_headings(doc,{},set(range(1,7)),[])
         self.assertIn('References',[h['title'] for h in headings])
         self.assertNotIn('Chapter 1',[h['title'] for h in headings])
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

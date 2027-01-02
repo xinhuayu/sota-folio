@@ -126,6 +126,7 @@ class Book:
     saved: set = field(default_factory=set)     # formats saved with these settings
     report: dict | None = None
     reports: dict = field(default_factory=dict)
+    stage: str = ""
     inspection: str = ""
     last_format: str = ""
     error: str = ""
@@ -334,7 +335,10 @@ def mentioned_pages(text):
 
 
 def needs_review(report):
-    return report.get("status") == "needs review" or report.get("validation", {}).get("status") == "needs review"
+    return (report.get("status") == "needs review"
+            or report.get("validation", {}).get("status") == "needs review"
+            or any(r.get("kind") == "broken_link" and r.get("replacement") is None
+                   for r in report.get("repairs", ())))
 
 
 def things_to_check(report):
@@ -411,7 +415,7 @@ def status_text(book, suffix):
     if book.state == "copying":
         return "Copying…"
     if book.state == "working":
-        return "Converting…"
+        return book.stage or "Converting…"
     if book.problem:
         return "Can't open"
     if book.state == "failed" and book.last_format in ("", suffix):
@@ -423,6 +427,8 @@ def status_text(book, suffix):
         state = result_state(report or {})
         if state not in ("Done", "Verified copy"):
             return state
+        if report and report.get("repairs") and not report.get("kindle_verified"):
+            return "Saved with repairs"
         count = len(things_to_check(report))
         if count:
             return f"Saved · check {count} thing{'s' if count != 1 else ''}"

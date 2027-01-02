@@ -334,8 +334,14 @@ def test_adjacent_tables_and_prose(root):
         assert all(not box.intersects(matching) for box, _ in tables)
         assert all(cells is not None for _, cells in tables)
     output = root / 'table separation.epub'
-    convert_book(source, output, {'ocr': 'off', 'ocr_language': 'en-US'})
+    report = convert_book(source, output, {'ocr': 'off', 'ocr_language': 'en-US'})
+    assert report["content_check"]["pdf_pages_checked"] == 1
+    assert not report["content_check"]["issues"]
     with ZipFile(output) as archive:
+        import json
+        rows = json.loads(archive.read("OEBPS/source-map.json"))["pages"]["1"]["lines"]
+        assert any(row.get("in_figure") and row["text"] == "Group" for row in rows)
+        assert any(not row.get("in_figure") and row["text"] == editorial for row in rows)
         texts = '\n'.join(''.join(ET.fromstring(archive.read(name)).itertext())
                           for name in archive.namelist() if name.endswith('.xhtml'))
         assert texts.count(editorial) == 1

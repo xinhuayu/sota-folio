@@ -2,13 +2,20 @@
   <img src="sota_folio/assets/sota-folio-logo.png" alt="Sōta Folio" width="110">
 </p>
 
-# Sōta Folio 1.6.0
+# Sōta Folio 1.6.1
 
 **Scanned PDF OCR, EPUB cleanup, and Kindle conversion**
 
 Sōta Folio is a Windows desktop app that turns scanned and digital PDFs into reflowable EPUB and Kindle ebooks. It combines local OCR, layout reconstruction, customizable EPUB formatting, and a modified Rust Boko writer. It checks the source before conversion and reads back the output to verify its structure.
 
 [Download the portable Windows app](https://github.com/xinhuayu/sota-folio/releases/latest/download/sota-folio-windows-x64.zip) · [Source and checksums](https://github.com/xinhuayu/sota-folio/releases/latest)
+
+## What's new in 1.6.1
+
+- Kindle batches reserve filenames before transfer, preview replacements and verify the final copies.
+- PDF checks include the prose around figures and tables. Windows OCR only also applies to cover processing.
+- Word bookmark links, Markdown sections, table captions and list numbering survive more conversions. Parallel Markdown exports reserve separate image folders.
+- The queue shows each book's stage and distinguishes repairs from issues requiring review.
 
 ## What's new in 1.6
 
@@ -79,6 +86,12 @@ Adding a book opens its settings. Select a row to show **Remove selected book(s)
 
 The app remembers the format, save folder and naming preferences. **More options → Use these choices for all books** applies shared settings to the queue and remembers them. Page ranges, language, custom filenames and extra watermark lines stay specific to each book. Switch formats to see the result for that format.
 
+During conversion the queue shows each active book's current stage. The output format, folder and Kindle checkbox stay locked until the batch finishes. If you change the save folder afterward, select a saved book and choose **Convert again to this folder**. The previous file stays in place.
+
+**Keep original** preserves color and turns off Kindle screen fitting. The output format may still require image conversion or compression. For a PDF with tables or figures, the text check compares surrounding prose while excluding lines already captured in the artwork. Image-only pages still need visual inspection. **Windows OCR only** also prevents a separate PaddleOCR pass for author recovery.
+
+Word links to referenced bookmarks are preserved. Markdown input treats a leading pair of horizontal rules as metadata only when the block contains supported title or author fields. Markdown export keeps table captions and list numbering, using embedded HTML when necessary.
+
 ## Conversion and verification
 
 1. Choose the output format and PDF page range. Sōta Folio checks the input, cleans eligible overlays on a temporary copy and extracts text or runs local OCR.
@@ -87,7 +100,9 @@ The app remembers the format, save folder and naming preferences. **More options
 4. Direct KFX conversion runs locally without AI. Sōta Folio reads back the KFX and compares each section in order, ignoring whitespace and normalizing Unicode. A failed comparison leaves the local output available for inspection and pauses automatic transfer for that book.
 5. Select a verified local result and choose **Copy to Kindle** or **Retry Kindle copy** to transfer it without reconverting. The app checks that the file still matches the saved result. With **Copy to Kindle** enabled, the final report records the transfer result, the backup file name and the KFX thumbnail outcome. For **Needs review**, inspect **Details** and the saved book. To send that book once, select **Copy to Kindle anyway** in the result panel and confirm. Automatic transfers still skip flagged books. The report retains the warnings and records your decision. **Copy failed** or **Copy skipped** means the local book was saved. **Check cover** means the file was verified but the Library thumbnail needs attention.
 
-A **Verified** result passed the automated checks. Inspect a few pages, especially if the source is a scan. [View the result panel](docs/images/sota-folio-result.png)
+Before copying, the app reserves previously used Kindle names and numbers conflicting new names. Review possible replacements and the backup folder before confirming. When several books are copied, a final check compares the Kindle copies with their saved files.
+
+A **Verified** result passed the automated checks. **Saved with repairs** means the converter corrected the book. Open **Details** to review changes. A missing link reduced to plain text triggers **Needs review** and blocks automatic copying. Inspect a few pages, especially if the source is a scan. [View the result panel](docs/images/sota-folio-result.png)
 
 ## PDF watermark and background cleanup
 

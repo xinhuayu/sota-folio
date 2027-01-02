@@ -27,6 +27,14 @@ def _load(source):
  return files,title,author,bodies,mapping
 
 def export_epub(source,destination,*,asset_stem=None):
+ from contextlib import ExitStack
+ with ExitStack() as cleanup:
+  result=_export(source,destination,asset_stem,cleanup)
+  cleanup.pop_all()
+  return result
+
+def _export(source,destination,asset_stem,cleanup):
+ import shutil
  from sota_folio.files import staged_book
  src,dest=Path(source),Path(destination);files,title,author,bodies,mapping=_load(src)
  if dest.suffix.lower() not in {'.html','.htm','.md','.markdown'}:raise ValueError('Choose an HTML or Markdown destination.')
@@ -41,7 +49,14 @@ def export_epub(source,destination,*,asset_stem=None):
   if path not in assets:
    if assets_folder is None:
     base=(asset_stem or dest.stem)[:90]+' assets';assets_folder=dest.parent/base;number=2
-    while assets_folder.exists():assets_folder=dest.parent/(base+' ('+str(number)+')');number+=1
+    # Reserve the companion folder before emitting any links to it.
+    while True:
+     try:
+      assets_folder.mkdir()
+      cleanup.callback(shutil.rmtree,assets_folder,ignore_errors=True)
+      break
+     except FileExistsError:
+      assets_folder=dest.parent/(base+' ('+str(number)+')');number+=1
    name='image-'+str(len(assets))+Path(path).suffix
    assets[path]=(name,data)
   return quote(assets_folder.name+'/'+assets[path][0],safe='/')
@@ -123,12 +138,18 @@ def export_epub(source,destination,*,asset_stem=None):
   if name=='pre':return anchor+'```\n'+_text(node).rstrip()+'\n```\n\n'
   if name in {'ul','ol'}:
    values=[]
+   if name=='ol' and ('reversed' in node.attrib or 'type' in node.attrib or any('value' in li.attrib for li in node)):
+    return serialized(node)+'\n\n'
+   start=node.get('start','1')
+   if not re.fullmatch(r'[0-9]{1,9}',start):return serialized(node)+'\n\n'
    for i,li in enumerate(node):
     value=md_inline(li) if not any(tag(c) in {'p','ul','ol'} for c in li) else (li.text or '')+''.join(md_block(c,depth+1)+(c.tail or '') for c in li)
-    lines=value.strip().splitlines();prefix=str(i+1)+'. ' if name=='ol' else '- '
+    lines=value.strip().splitlines();prefix=str(int(start)+i)+'. ' if name=='ol' else '- '
     values.append('  '*depth+prefix+(lines[0] if lines else '')+'\n'+''.join('  '*(depth+1)+l+'\n' for l in lines[1:]))
    return anchor+''.join(values)+'\n'
   if name=='table':
+   # Pipe tables cannot represent captions, notes, or grouped headers.
+   if any(tag(n) in {'caption','tfoot'} for n in node):return serialized(node)+'\n\n'
    rows=node.findall('.//{*}tr')
    if any(c.get('rowspan') or c.get('colspan') for c in node.iter()):return anchor+serialized(node)+'\n\n'
    cells=[[md_inline(c).replace('|','\\|').replace('\n',' ') for c in row if tag(c) in {'td','th'}] for row in rows]
@@ -140,24 +161,15 @@ def export_epub(source,destination,*,asset_stem=None):
    return anchor+'\n'.join('> '+line if line else '>' for line in md_flow(node,depth).splitlines())+'\n\n'
   return anchor+(node.text or '')+''.join(md_block(c,depth)+(c.tail or '') for c in node)
  checkpoint()
- created=False
- try:
-  if markdown:
-   import json
-   content='---\ntitle: '+json.dumps(title,ensure_ascii=False)+'\nauthor: '+json.dumps(author,ensure_ascii=False)+'\n---\n\n'+'\n'.join(md_block(n) for n in out)
-   if assets_folder is not None:
-    checkpoint()
-    assets_folder.mkdir(exist_ok=False);created=True
-    for name,data in assets.values():(assets_folder/name).write_bytes(data)
-  else:
-   import html5lib
-   content='<!doctype html>\n'+html5lib.serialize(root,tree='etree',quote_attr_values='always',omit_optional_tags=False)
-  checkpoint()
-  with staged_book(dest,False,warnings) as temporary:temporary.write_text(content,encoding='utf-8')
- except Exception:
-  if created:
-   import shutil
-   assert assets_folder.resolve().parent==dest.parent.resolve()
-   shutil.rmtree(assets_folder)
-  raise
+ if markdown:
+  import json
+  content='---\ntitle: '+json.dumps(title,ensure_ascii=False)+'\nauthor: '+json.dumps(author,ensure_ascii=False)+'\n---\n\n'+'\n'.join(md_block(n) for n in out)
+  if assets_folder is not None:
+   checkpoint()
+   for name,data in assets.values():(assets_folder/name).write_bytes(data)
+ else:
+  import html5lib
+  content='<!doctype html>\n'+html5lib.serialize(root,tree='etree',quote_attr_values='always',omit_optional_tags=False)
+ checkpoint()
+ with staged_book(dest,False,warnings) as temporary:temporary.write_text(content,encoding='utf-8')
  return dict(output=str(dest),output_bytes=dest.stat().st_size,assets_folder=str(assets_folder) if assets_folder else None,warnings=warnings)

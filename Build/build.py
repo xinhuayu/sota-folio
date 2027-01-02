@@ -27,6 +27,8 @@ APP_FILES = (
 )
 APP_TREES = ("sota_folio", "Licenses", "Source/boko", "Source/fonts")
 TESTS = (
+    "test_kfx_book_repairs", "test_reference_labels", "test_repeat_send", "test_title_page",
+    "test_batch_integrity",
     "test_vertical_chinese", "test_vertical_reflow", "test_kfx_font_choice", "test_chinese_script",
     "test_window", "test_library_audit", "test_author_recovery", "test_redesign", "test_workflow", "test_text_accuracy", "test_pdf_cleanup", "test_cancellation", "test_paddle_ocr", "test_publisher_layout",
     "test_azw3_structure", "test_compact_azw3", "test_text_boundaries", "test_pdf_page_ranges",

@@ -3,7 +3,7 @@ from sota_folio.cancellation import checkpoint, ConversionCancelled
 from pathlib import Path
 import tempfile,shutil,json
 
-def convert_book(source,destination,config=None,force=False,*,defer_report=False):
+def convert_book(source,destination,config=None,force=False,*,defer_report=False,progress=None):
  from sota_folio.convert.checks import preflight,save_conversion_report
  src,dest=Path(source).resolve(),Path(destination).resolve();cfg=dict(config or {})
  kfx_cleanup = src.suffix.lower()==dest.suffix.lower()=='.kfx' and cfg.get('clean_kfx_notes')
@@ -15,6 +15,7 @@ def convert_book(source,destination,config=None,force=False,*,defer_report=False
  report={'source':str(src),'destination':str(dest),'preflight':{'issues':[]},'repairs':[]}
  try:
   checkpoint()
+  if progress:progress("Checking source")
   preflight(src,cfg,report)
   if src.suffix.lower()=='.epub' and dest.suffix.lower()=='.kfx':
    from sota_folio.convert.kfx.writer import check_source_epub
@@ -23,7 +24,7 @@ def convert_book(source,destination,config=None,force=False,*,defer_report=False
   with tempfile.TemporaryDirectory(prefix='folio-cleaned-') as folder:
    cleaned=Path(folder)/'cleaned.pdf'
    if cfg.pop('save_cleaned_pdf',False) and src.suffix.lower()=='.pdf':cfg['save_cleaned_pdf']=str(cleaned)
-   _convert_book(src,dest,cfg,force,report)
+   _convert_book(src,dest,cfg,force,report,progress)
    if cleaned.is_file():save_cleaned_pdf(src,cleaned,dest.parent,report)
  except ConversionCancelled:
   raise
@@ -38,6 +39,7 @@ def convert_book(source,destination,config=None,force=False,*,defer_report=False
   raise
  report['status']=report.get('validation',{}).get('status','passed')
  if (report["content_check"]["issues"] or report.get("ocr_no_text")
+     or any(row.get("kind")=="broken_link" and row.get("replacement") is None for row in report["repairs"])
      or report.get("ocr_details",{}).get("reviewed_ocr",{}).get("skipped_pages")):
   report["status"]="needs review"
  if not defer_report and (report.get('pdf_cleanup',{}).get('removed_pages') or report['preflight']['issues'] or report['repairs'] or report.get('warnings') or report.get('ocr_details')):
@@ -65,7 +67,7 @@ def save_cleaned_pdf(src,cleaned,folder,report):
   report.setdefault('warnings',[]).append(f'The book was saved, but the cleaned PDF could not be saved. {error}')
 
 
-def _convert_book(src,dest,cfg,force,report):
+def _convert_book(src,dest,cfg,force,report,progress=None):
  from sota_folio.pdf.converter import convert
  from sota_folio.files import staged_book
  from sota_folio.convert.mobi.reader import convert_mobi
@@ -78,6 +80,7 @@ def _convert_book(src,dest,cfg,force,report):
  from sota_folio.convert.epub.structure import validate_epub
  warnings=[]
  with staged_book(dest,force,warnings) as output,tempfile.TemporaryDirectory(prefix='ebook-pipeline-') as temp:
+  if progress:progress("Reading PDF / OCR" if src.suffix.lower()==".pdf" else "Importing")
   work=Path(temp);raw=work/'source.epub'
   if src.suffix.lower()=='.epub':raw=src
   elif src.suffix.lower()=='.kfx':
@@ -104,7 +107,14 @@ def _convert_book(src,dest,cfg,force,report):
   if src.suffix.lower()=='.pdf' and report.get('ocr_details',{}).get('vertical_pages'):
    if cfg.get('writing_mode','auto')=='auto' and dest.suffix.lower() in {'.epub','.kfx'}:
     cfg['writing_mode']='horizontal-tb'
-  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,keep_embedded_fonts=cfg.get("keep_embedded_fonts",False),source_sections=expected,writing_mode=cfg.get("writing_mode","auto") if dest.suffix.lower() in {".epub",".kfx"} else "auto",author_ocr=cfg.get("ocr")!="off",simplify_chinese=cfg.get('simplify_chinese') is True,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
+  # Only the Paddle author reader can inspect extra cover images. Windows
+  # and digital PDFs already supplied their text to pdf_credit.
+  engine = cfg.get("ocr_engine","auto")
+  if src.suffix.lower()==".pdf" and engine=="auto":
+   engine = report.get("ocr_details",{}).get("selected_engine","windows")
+  author_images = cfg.get("ocr")!="off" and engine!="windows"
+  if progress:progress("Cleaning text")
+  clean=work/'clean.epub';cleaned=clean_epub(raw,clean,keep_embedded_fonts=cfg.get("keep_embedded_fonts",False),source_sections=expected,writing_mode=cfg.get("writing_mode","auto") if dest.suffix.lower() in {".epub",".kfx"} else "auto",author_ocr=author_images,simplify_chinese=cfg.get('simplify_chinese') is True,kfx=dest.suffix.lower()==".kfx",fallback_title=src.stem,portable_symbols=(dest.suffix.lower() in {'.kfx','.azw3'} or src.suffix.lower() in {'.pdf','.docx','.txt','.md','.markdown'}),reader=cfg.get('reader_formatting',True),join=cfg.get('join_broken_paragraphs',True),promotions=cfg.get('remove_watermark',True),kept=kept,marker=cfg.get('exact_watermark',''),optimize_images=src.suffix.lower()=='.epub' and cfg.get("optimize_images",True) and not cfg.get("jpeg_compatibility",False))
   totals=report.setdefault('cleanup',{})
   for key,value in cleaned.get('cleanup',{}).items():totals[key]=totals.get(key,[] if isinstance(value,list) else 0)+value
   report.setdefault('warnings',[]).extend(cleaned.get('warnings',[]))
@@ -115,6 +125,7 @@ def _convert_book(src,dest,cfg,force,report):
    clean=jpeg_clean;report['jpeg_compatibility_images']=image_result['images_converted']
    report['warnings'].extend(image_result.get('warnings',[]))
   checkpoint()
+  if progress:progress("Checking EPUB")
   covered=work/'covered.epub'
   epub_cover=prepare_epub_cover(clean,covered,_index_href,preserve_artwork=True)
   checked_epub=validate_epub(covered)
@@ -124,6 +135,7 @@ def _convert_book(src,dest,cfg,force,report):
   del expected
   checkpoint()
   clean=covered
+  if progress:progress("Writing "+dest.suffix[1:].upper())
   if epub_cover['action']!='kept' or epub_cover.get('pages_repaired'):
    report['repairs'].append({'kind':'epub_cover',**epub_cover})
   if dest.suffix.lower()=='.epub':

@@ -58,7 +58,8 @@ def _conversion_worker(pipe, cancel, workers, source, target, config, defer):
         try:
             from sota_folio.convert.pipeline import convert_book
             with cancellable(cancel):
-                report = convert_book(source, target, config, defer_report=defer)
+                report = convert_book(source, target, config, defer_report=defer,
+                                      progress=lambda text: pipe.send(("stage", text)))
         except ConversionCancelled:
             pipe.send(("cancelled", None))
         except Exception as error:
@@ -74,7 +75,7 @@ def failure_message(error):
     return message
 
 
-def isolated_conversion(source, target, config, defer, workers, cancel):
+def isolated_conversion(source, target, config, defer, workers, cancel, progress=None):
     """Drain the result before joining so even a large OCR report fits."""
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
@@ -84,7 +85,12 @@ def isolated_conversion(source, target, config, defer, workers, cancel):
         child.start()
         writer.close()
         try:
-            state, result = reader.recv()
+            while True:
+                state, result = reader.recv()
+                if state != "stage":
+                    break
+                if progress:
+                    progress(result)
         except EOFError:
             child.join()
             raise RuntimeError(f"Conversion process exited unexpectedly ({child.exitcode}). "
@@ -113,6 +119,7 @@ class Job:
                        if self.workers > 1 else threading.Event())
         self.done = 0
         self.active = 0
+        self.finalize = None
 
     def start(self):
         threading.Thread(target=self._run).start()
@@ -153,9 +160,13 @@ class Job:
                         del running[task]
                         task.result()
         finally:
-            for item in remaining:
-                self.events.put(("not run", item, None))
-            self.events.put(("finished", None, None))
+            try:
+                if self.finalize:
+                    self.finalize()
+            finally:
+                for item in remaining:
+                    self.events.put(("not run", item, None))
+                self.events.put(("finished", None, None))
 
 
 def next_book(waiting, active, auto, limit):

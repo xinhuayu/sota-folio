@@ -64,3 +64,8 @@ class TitlePage(unittest.TestCase):
                 xml=ET.fromstring(z.read("OEBPS/content.opf"))
                 self.assertEqual(xml.find('.//{*}title').text,"Manual title")
                 self.assertEqual(xml.find('.//{*}creator').text,"Other Name")
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

@@ -135,8 +135,7 @@ def compare_epub(expected, cleaned, report):
             # An image-only page has no independent text to compare. Source lines
             # may also be inside a figure, heading or table instead of a paragraph.
             pictures = set(mapping["image_only_pages"]) | set(report.get("layout_image_pages", []))
-            pictures.update(report.get("rendered_artwork_pages", []))
-            pictures.update(report.get("text_table_pages", []))
+            pictures.update(report.get("landscape_plates", []))
             # The source map remains verbatim for PDF review. Compare the
             # same script that cleanup emitted, preserving genuine gap checks.
             normalize = fold
@@ -148,7 +147,7 @@ def compare_epub(expected, cleaned, report):
 
             for page, record in mapping["pages"].items():
                 checkpoint()
-                lines = [normalize(item["text"]) for item in record["lines"]]
+                lines = [normalize(item["text"]) for item in record["lines"] if not item.get("in_figure")]
                 lines = [line for line in lines if len(line) >= 12]
                 size = sum(map(len, lines))
                 if size < 60 or int(page) in pictures:

@@ -2805,7 +2805,7 @@ def _write_pdf_epub(src, working, output, cfg):
             scan_pages = [p for p in sorted(pages) if p >= ocr_start_page and p not in layout_image_pages and p not in plates and (
                 ocr_candidate(doc[p - 1]) or (direction == "vertical" or cfg.get("ocr") == "force") and any(
                     scan_background(doc[p - 1], image) for image in doc[p - 1].get_image_info()))]
-        ocr_stats = {"auto_fallback": requested_engine == "auto"}
+        ocr_stats = {"auto_fallback": requested_engine == "auto", "selected_engine": cfg.get("ocr_engine", "auto")}
         ocr_options = dict(clean_background=cfg.get("clean_ocr_background", True),
                            engine=cfg.get("ocr_engine", "auto"), stats=ocr_stats)
         try:
@@ -3215,6 +3215,9 @@ def _write_pdf_epub(src, working, output, cfg):
             source_page_records[str(p)] = dict(
                 text='\n'.join(row['text'] for row in source_lines), lines=source_lines
             )
+            # Keep the complete record for AI review. Mark only rows consumed
+            # by a table or artwork, before adding headings and merging lines.
+            source_rows = {id(row): saved for row, saved in zip(lines, source_lines)}
             upright = p in vertical_pages
             gutter = None if upright else column_gutter(lines, page.rect, mode)
             if not upright and p in index_pages and sum(bool(re.search(r"\d", l["text"])) for l in lines) >= 5:
@@ -3376,6 +3379,9 @@ def _write_pdf_epub(src, working, output, cfg):
                 artwork_pages.append(p)
             if any(cells is not None for _, cells in regions):
                 text_table_pages.append(p)
+            for row_id in consumed:
+                if row_id in source_rows:
+                    source_rows[row_id]["in_figure"] = True
             if p in cfg.get("_duplicate_lines", {}):
                 start, stop = cfg["_duplicate_lines"][p]
                 consumed.update(id(line) for line in lines[start:stop])

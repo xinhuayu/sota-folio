@@ -42,3 +42,8 @@ class RepeatSend(TestCase):
                     report['source'] = str(root / 'other.epub')
                     self.assertIn('kindle_skipped', send(book))
                     self.assertEqual((docs / book.name).read_bytes(), b'other book')
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

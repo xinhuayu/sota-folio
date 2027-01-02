@@ -134,6 +134,11 @@ def conversion_summary(report, *, full_corrections=False):
             summary += f" · {check['pdf_pages_checked']} PDF pages checked for text coverage"
         if check["issues"]:
             summary += "\n" + check["issues"][0]
+    if repairs := report.get("repairs"):
+        summary += f"\nRepairs recorded · {len(repairs)}"
+        removed_links = sum(r.get("kind") == "broken_link" and r.get("replacement") is None for r in repairs)
+        if removed_links:
+            summary += f"\nLinks kept as plain text · {removed_links}. Check the destinations in the source."
     if report.get("report_error"):
         summary += "\nThe final report could not be saved."
     if report.get("kindle_review_override"):
